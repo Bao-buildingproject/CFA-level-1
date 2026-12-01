@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { route: "dashboard", label: "Dashboard", icon: "home", group: "Plan" },
   { route: "study", label: "Study plan", icon: "calendar", group: "Plan" },
   { route: "coach", label: "Hoa tiêu · AI Coach", icon: "target", group: "Plan" },
+  { route: "studio", label: "AI Learning Studio", icon: "chat", group: "Plan" },
   { route: "analysis", label: "Weak spots", icon: "pulse", group: "Plan" },
   { route: "schweser", label: "SchweserNotes", icon: "book", group: "Learn" },
   { route: "curriculum", label: "Curriculum", icon: "layers", group: "Learn" },
@@ -194,6 +195,7 @@ function renderDashboard() {
   const days = Math.max(daysLeft, 0);
   const wk = Math.min(Math.max(week, 0), 25);
   const now = new Date();
+  const studied = DATA.coach && DATA.coach.log ? Object.values(DATA.coach.log).reduce((s, m) => s + (+m || 0), 0) : 0;   // minutes logged in Hoa Tiêu
 
   const agenda = [
     coachAgendaRow(),
@@ -242,6 +244,7 @@ function renderDashboard() {
         <span>${wk >= 1 ? `<strong>Week ${wk}</strong> of 25` : `Starts <strong>${prettyDate(DATA.settings.startDate)}</strong>`}</span>
         <span>${phase}</span>
         <span><strong>${all.done}</strong> of ${all.total} modules done</span>
+        ${studied ? `<span title="Thời gian học ghi nhận trong Hoa Tiêu"><strong>${(studied / 60).toFixed(1)}</strong> h studied</span>` : ""}
       </div>
       <div class="cert-seal">${rosette(syl.plain, { label: `${syl.plain}% of the syllabus complete` })}
         <div class="cert-seal-label"><strong>${syl.plain}%</strong><span>Syllabus</span></div></div>
@@ -262,6 +265,8 @@ function renderDashboard() {
           </a>`).join("")}
       </section>
     </div>
+
+    ${typeof studioDashCard === "function" ? studioDashCard() : ""}
 
     <div class="syl-head">
       <div>
@@ -429,6 +434,7 @@ const ROUTES = {
   coach: () => renderCoach(...currentRoute().slice(1)),   // Hoa Tiêu routes can have 4 parts (start/kind/target/task)
   game: (sub, a, b) => renderGame(sub, a, b),
   calc: () => renderCalc(),
+  studio: (a, b, c) => renderStudio(a, b, c),
   profiles: renderProfiles
 };
 
@@ -436,6 +442,7 @@ const ROUTES = {
 function renderMore() {
   const items = [
     ["coach", "target", "Hoa tiêu · AI Coach", "Kế hoạch học của bạn: chẩn đoán, lộ trình theo ngày, ôn tập"],
+    ["studio", "chat", "AI Learning Studio", "Giảng viên AI, giải bài tập, tạo đề, phân tích năng lực, tài liệu của bạn"],
     ["schweser", "book", "SchweserNotes", "4 books · reading checklist"],
     ["curriculum", "layers", "Curriculum", "102 learning modules · 10 volumes"],
     ["qbank", "flag", "Question Bank", "Your question sets · answer them here"],
@@ -466,6 +473,7 @@ function router() {
   document.body.classList.toggle("ta-mode", currentRoute()[0] === "trading" && !isLocked());   // the derivatives terminal, full screen
   document.body.classList.toggle("be-mode", currentRoute()[0] === "bond" && !isLocked());      // Bond Empire, full screen
   document.body.classList.toggle("ae-mode", currentRoute()[0] === "alt" && !isLocked());       // Alternative Empire, full screen
+  document.body.classList.toggle("studio-mode", currentRoute()[0] === "studio" && !isLocked());    // AI Learning Studio: the full-page tutor
   if (isLocked()) { renderGate(); return; }
   document.body.classList.remove("gated");
   stopMockTimer();

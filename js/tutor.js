@@ -178,8 +178,8 @@ function tutorContents(mode) {
 // One streamed answer from one model. onText(textSoFar) runs whenever new words arrive. Once it has started
 // writing, an answer that goes quiet for TUTOR_STALL_MS counts as cut off (the student gets Try again).
 const TUTOR_STALL_MS = 30000;
-async function tutorStream(key, model, contents, gen, signal, onText, auth) {
-  const body = JSON.stringify({ systemInstruction: { parts: [{ text: tutorSystem() }] }, contents, generationConfig: gen });
+async function tutorStream(key, model, contents, gen, signal, onText, auth, sys) {
+  const body = JSON.stringify({ systemInstruction: { parts: [{ text: sys || tutorSystem() }] }, contents, generationConfig: gen });
   const ctl = new AbortController(), quit = () => ctl.abort();
   if (signal) { if (signal.aborted) ctl.abort(); else signal.addEventListener("abort", quit, { once: true }); }
   let stalled = false, idle = 0;
@@ -236,18 +236,59 @@ async function tutorStream(key, model, contents, gen, signal, onText, auth) {
 
 // One model, with the least thinking it accepts; if Google rejects that setting, the next one down is tried
 // and remembered for this model (cfg.fix).
-async function tutorAttempt(model, contents, mode, signal, onText) {
-  let last = null;
-  for (let k = 0; k < 3; k++) {
-    const cfg = tutorCfg(), gen = TutorCore.generation(model, mode, (cfg.fix || {})[model]);
-    try { return await tutorStream(cfg.key, model, contents, gen, signal, onText, cfg.auth); }
+// opt (AI Studio): { sys: its own instructions, gen: extra generation settings such as a JSON schema }
+async function tutorAttempt(model, contents, mode, signal, onText, opt) {
+  let last = null, extra = Object.assign({}, opt && opt.gen);
+  for (let k = 0; k < 4; k++) {
+    const cfg = tutorCfg(), gen = Object.assign(TutorCore.generation(model, mode, (cfg.fix || {})[model]), extra);
+    if (extra.maxOutputTokens) gen.maxOutputTokens = extra.maxOutputTokens;
+    try { return await tutorStream(cfg.key, model, contents, gen, signal, onText, cfg.auth, opt && opt.sys); }
     catch (e) {
       last = e;
+      // a model that does not take this JSON schema: ask for plain JSON instead (the page checks it anyway)
+      if (extra.responseSchema && e.status === 400 && /schema/i.test(e.message)) { delete extra.responseSchema; continue; }
       if (!gen.thinkingConfig || TutorCore.classify(e) !== "thinking") throw e;
       const c = tutorCfg(); (c.fix || (c.fix = {}))[model] = TutorCore.nextFix(gen.thinkingConfig); tutorSaveCfg(c);
     }
   }
   throw last;
+}
+// The same fast race as the chat panel, for other pages (AI Studio). o: { mode, sys, gen, signal, onText, onStatus, avoid }
+// Resolves { model, out, ttft, tried } or rejects (err.partial, err.byUser as in the panel).
+async function tutorRace(contents, o) {
+  o = o || {};
+  const mode = o.mode === "deep" ? "deep" : "fast", M = TutorCore.MODES[mode], cfg0 = tutorCfg(), rest = cfg0.rest || { hot: {}, cool: {} };
+  const status = s => { if (o.onStatus) o.onStatus(s); };
+  let prev = "", tried = 0, failed = null;
+  const marked = [];
+  const order = list => (o.avoid ? list.filter(m => m !== o.avoid).concat(list.filter(m => m === o.avoid)) : list);
+  const run = models => TutorCore.race(models, (model, signal, onText) => tutorAttempt(model, contents, mode, signal, onText, { sys: o.sys, gen: o.gen }), {
+    hedgeMs: o.hedgeMs || M.hedgeMs, firstTokenMs: o.firstTokenMs || M.firstTokenMs, signal: o.signal,
+    onAttempt: (model, why) => {
+      tried++;
+      status(why === "slow" && prev ? `${prev} trả lời chậm, hỏi thêm ${model}…` : why === "failed" && failed ? `${failed.model} ${TUTOR_WHY[failed.kind] || "báo lỗi"}, chuyển sang ${model}…` : `Đang hỏi ${model}…`);
+      prev = model;
+    },
+    onFail: (model, e) => { const kind = TutorCore.rest(rest, model, e); failed = { model, kind }; if (rest.hot && rest.hot[model]) marked.push(model); if (kind === "missing") tutorDropModel(model); },
+    onWinner: (model, ttft) => { status(""); if (o.onWinner) o.onWinner(model, ttft); },
+    onText: t => { if (o.onText) o.onText(t); }
+  });
+  let res = null, err = null;
+  try { res = await run(order(tutorChain({ ...cfg0, rest }, mode))); } catch (e) { err = e; }
+  const aborted = () => o.signal && o.signal.aborted;
+  if (err && !err.partial && !err.byUser && ["busy", "network", "slow"].includes(TutorCore.classify(err)) && !aborted()) {
+    status("Gemini đang bận, thử lại sau 1 giây…");
+    await new Promise(r => setTimeout(r, 1200));
+    if (!aborted()) { err = null; prev = ""; try { res = await run(order(tutorChain({ ...cfg0, rest: {} }, mode)).slice(0, 3)); } catch (e) { err = e; } }
+    else err = Object.assign(new Error("Stopped"), { name: "AbortError", byUser: true });
+  }
+  if (!res && err && !err.partial && !err.byUser && ["busy", "network", "slow"].includes(TutorCore.classify(err))) marked.forEach(id => { delete rest.hot[id]; });
+  const now = Date.now();
+  ["hot", "cool"].forEach(k => Object.keys(rest[k] || {}).forEach(id => { if (rest[k][id] <= now) delete rest[k][id]; }));
+  const c = tutorCfg(); c.rest = rest; tutorSaveCfg(c);
+  if (res) return Object.assign(res, { tried });
+  err = err || tutorErr(0, null); err.tried = tried;
+  throw err;
 }
 
 // ---------- Sending ----------
@@ -741,7 +782,7 @@ function tutorClose() {
 function tutorRoute() {
   tutorMount();
   const [route, a] = currentRoute();
-  const hide = document.body.classList.contains("gated") || (route === "mock" && a === "run") || (route === "coach" && a === "run" && typeof coachExamRunning === "function" && coachExamRunning());
+  const hide = document.body.classList.contains("gated") || (route === "mock" && a === "run") || (route === "coach" && a === "run" && typeof coachExamRunning === "function" && coachExamRunning()) || (route === "studio" && typeof studioTestRunning === "function" && studioTestRunning());
   document.body.classList.toggle("tutor-off", hide);
   if (hide && TUTOR.open) tutorClose();
   if (TUTOR.profile && TUTOR.profile !== PROFILES.active) { TUTOR.msgs = null; TUTOR.ctx = null; if (TUTOR.open) tutorRender(); }

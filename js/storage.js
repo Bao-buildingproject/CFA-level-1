@@ -286,6 +286,7 @@ function deleteProfile(id) {
   if (typeof arenaClearProfile === "function") arenaClearProfile(id);
   if (typeof bondClearProfile === "function") bondClearProfile(id);
   if (typeof altClearProfile === "function") altClearProfile(id);
+  if (typeof studioClearProfile === "function") studioClearProfile(id);
   PROFILES.list = PROFILES.list.filter(p => p.id !== id);
   if (PROFILES.active === id) switchProfile(PROFILES.list[0].id);
   saveProfiles();
