@@ -16,6 +16,8 @@ test("five AI functions, each with its own instructions", () => {
     assert.match(p, /Never invent/);
     assert.match(p, /Never give the answers of a test/);
     assert.match(p, /\\\( … \\\)/);                       // LaTeX delimiters
+    assert.match(p, /\\frac\{numerator\}\{denominator\}/);   // fractions written so they can be drawn
+    assert.match(p, /no convexity or Macaulay duration key/);    // calculator facts
     assert.match(p, /Bao/); assert.match(p, /163 days left/);
     assert.match(p, /Scope:/);
   });
@@ -153,7 +155,7 @@ test("AI questions: schema, prompts, timing and score", () => {
   assert.ok(sc.properties.questions.items.required.includes("explanation"));
   const p = S.examPrompt({ n: 10, topic: "Fixed Income", module: "Yield-Based Bond Duration Measures", level: "exam", passages: "Duration is …" });
   assert.match(p, /10 original CFA Level I/); assert.match(p, /exactly three options/); assert.match(p, /at least 4 calculation/);
-  assert.match(p, /never by their letter/); assert.match(p, /student's own study notes/); assert.match(p, /never LaTeX/);
+  assert.match(p, /never by their letter/); assert.match(p, /student's own study notes/); assert.match(p, /LaTeX between[\s\S]*\\frac/);
   const v = S.verifyPrompt([{ stem: "Q?", A: "1", B: "2", C: "3", answer: "B" }]);
   assert.match(v, /Question 1:\nQ\?\nA\. 1\nB\. 2\nC\. 3/); assert.doesNotMatch(v, /answer"?: ?"?B/);
   assert.equal(S.minutesFor(10), 15); assert.equal(S.minutesFor(90), 135);

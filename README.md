@@ -102,6 +102,7 @@ js/calc.js           BA II Plus page, floating calculator, worked examples
 js/tutor-core.js     CFA Tutor speed logic: which Gemini models to ask, thinking settings, the race between models (no page code)
 js/tutor.js          CFA Tutor: key setup, streaming from Gemini, chat panel, the owl
 js/studio-core.js    AI Learning Studio logic: the five AI roles and prompts, formulas, document passages (BM25), AI question checks, data for the analyst and coach
+js/mathtext.js       formulas drawn with KaTeX (fractions, powers, indices) and ^ powers raised, for the Tutor, AI Studio and Practice
 js/studio.js         AI Learning Studio page: conversations, documents (pdf.js), generator, practice/test runner, dashboard card
 js/vendor/katex/     KaTeX 0.19.1 (MIT) for formulas · js/vendor/pdfjs/  PDF.js 6.5.438 (Apache-2.0) to read PDFs in the browser
 css/calc.css         calculator styles

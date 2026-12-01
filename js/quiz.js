@@ -146,10 +146,11 @@ function explanationHtml(q, picked) {
       ${typeof tutorAskFor === "function" ? `<div class="explain-ask">${tutorAskFor(q, picked)}</div>` : ""}
     </div>`;
   }
+  const fx = s => (typeof MathText === "object" ? MathText.plain(s, esc) : esc(s));   // formulas drawn, ^ powers raised
   const blocks = [
-    q.explanation && `<div class="explain-block"><h4>Why ${q.answer} is correct</h4><p>${esc(q.explanation)}</p></div>`,
-    q.whyNot && `<div class="explain-block"><h4>Why not the others</h4><p>${esc(q.whyNot)}</p></div>`,
-    q.trap && `<div class="explain-block"><h4>Exam trap</h4><p>${esc(q.trap)}</p></div>`,
+    q.explanation && `<div class="explain-block"><h4>Why ${esc(q.answer)} is correct</h4><p>${fx(q.explanation)}</p></div>`,
+    q.whyNot && `<div class="explain-block"><h4>Why not the others</h4><p>${fx(q.whyNot)}</p></div>`,
+    q.trap && `<div class="explain-block"><h4>Exam trap</h4><p>${fx(q.trap)}</p></div>`,
     q.calc && `<div class="explain-block"><h4>BA II Plus</h4><div class="calc-box">${esc(q.calc)}</div></div>`,
     q.vi && `<div class="explain-block"><h4>Tóm tắt</h4><p>${esc(q.vi)}</p></div>`
   ].filter(Boolean).join("");

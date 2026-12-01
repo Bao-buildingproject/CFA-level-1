@@ -134,7 +134,8 @@ function tutorSystem() {
     "- Be accurate to the CFA Institute Level I curriculum. If you are not sure, say so. Never invent rules, standards, formulas or numbers.",
     "- Start with the key idea in one or two sentences, then the steps. For calculations show the formula, the numbers plugged in and the result; add BA II Plus keystrokes when they help.",
     "- When the student asks about a question: say why the correct answer is right, why each other choice is wrong, and the exam trap. If the source gives no answer key, work it out and say that you did.",
-    "- Write formulas in plain text or Unicode (PV = FV / (1 + r)^n, σ², √n). Never use LaTeX or $…$.",
+    "- Write formulas in LaTeX so the site can draw them: inline \\( … \\), on their own line \\[ … \\]. Fractions with \\frac{numerator}{denominator}, powers with ^{…}, indices with _{…}, Greek letters (\\Delta, \\sigma, \\beta), \\sqrt{…}, \\sum, \\times, \\approx, \\% and \\text{…} for words. Never use the dollar sign for formulas; write money as USD 100.",
+    "- BA II Plus facts (never invent keys): TVM keys N, I/Y, PV, PMT, FV and CPT; P/Y and C/Y with [2ND][P/Y]; [2ND][CLR TVM]; cash flows with [CF], [NPV], [IRR]; statistics with [2ND][DATA] and [2ND][STAT]; the BOND worksheet [2ND][BOND] has SDT, CPN, RDT, RV, ACT/360, 2/Y, YLD, PRI and AI (the Professional model also DUR, the modified duration). There is no convexity or Macaulay duration key: use the formulas.",
     "- Use short paragraphs, bullet lists and small Markdown tables when useful. Be concise; Level I questions have three choices (A, B, C).",
     "- If asked for practice questions, write original ones in the CFA style with answers and short explanations at the end.",
     "- The student may attach a screenshot or photo (a question, an exhibit, a table, a calculator display, handwritten notes). Read it carefully and answer about what it shows; if part of it is unclear, say what you could not read instead of guessing. A picture that is not about the CFA or finance falls under the scope rule below.",
@@ -765,6 +766,7 @@ function tutorOpen() {
   if (!tutorCfg().key) TUTOR.view = "setup";
   else { if (TUTOR.view === "setup") TUTOR.view = "chat"; tutorRefreshModels(); tutorWarm(); }
   document.body.classList.add("tutor-open");
+  if (typeof MathText === "object") MathText.load();
   tutorRender();
   tutorPlacePanel();
   const box = document.getElementById("tt-input") || document.getElementById("tt-key");
@@ -792,16 +794,19 @@ function tutorRoute() {
 }
 
 const tutorSecs = ms => `${(ms / 1000).toFixed(1).replace(".", ",")} s`;
+// answers with formulas drawn (fractions, powers, indices…) and a student's message with its powers raised (mathtext.js)
+const tutorRich = t => (typeof MathText === "object" ? MathText.md(t, tutorMd) : tutorMd(t));
+const tutorPlain = t => (typeof MathText === "object" ? MathText.plain(t, esc) : esc(t).replace(/\n/g, "<br>"));
 function tutorMsgHtml(m, i) {
   if (m.role === "user") {
     const pics = (m.imgs || []).map(x => /^data:image\//.test(x.thumb || "") ? `<img class="tt-img" src="${x.thumb}" alt="Ảnh đính kèm">` : `<span class="tt-img tt-img-gone" title="Ảnh không còn được lưu">${icon("image", 18)}</span>`).join("");
-    return `<div class="tt-msg tt-user">${m.ctx ? `<div class="tt-ctx-tag">${icon("flag", 12)} ${esc(m.ctx.label)}</div>` : ""}${pics ? `<div class="tt-imgs">${pics}</div>` : ""}<div class="tt-bubble">${esc(m.text).replace(/\n/g, "<br>")}</div></div>`;
+    return `<div class="tt-msg tt-user">${m.ctx ? `<div class="tt-ctx-tag">${icon("flag", 12)} ${esc(m.ctx.label)}</div>` : ""}${pics ? `<div class="tt-imgs">${pics}</div>` : ""}<div class="tt-bubble">${tutorPlain(m.text)}</div></div>`;
   }
   const live = TUTOR.busy && i === tutorMsgs().length - 1, typing = live && !m.text;
   const meta = !live && m.model && m.ms != null && !m.error
     ? `<div class="tt-meta" title="Thời gian tới chữ đầu tiên · model đã trả lời">${m.mode === "deep" ? "🎯" : "⚡"} ${tutorSecs(m.ms)} · ${esc(m.model)}</div>` : "";
   const retry = !live && m.retry && i === tutorMsgs().length - 1 ? `<button class="btn btn-sm btn-secondary tt-retry" data-tt="retry">${icon("next", 14)} Thử lại</button>` : "";
-  return `<div class="tt-msg tt-bot${m.error ? " tt-error" : ""}" data-i="${i}"><div class="tt-bubble">${typing ? `<span class="tt-typing"><i></i><i></i><i></i></span><span class="tt-status" id="tt-status">${esc(TUTOR.status || "")}</span>` : tutorMd(m.text)}</div>${meta}${retry}</div>`;
+  return `<div class="tt-msg tt-bot${m.error ? " tt-error" : ""}" data-i="${i}"><div class="tt-bubble">${typing ? `<span class="tt-typing"><i></i><i></i><i></i></span><span class="tt-status" id="tt-status">${esc(TUTOR.status || "")}</span>` : tutorRich(m.text)}</div>${meta}${retry}</div>`;
 }
 function tutorPaintStatus() {
   const el = document.getElementById("tt-status");
@@ -890,7 +895,7 @@ function tutorPaintLast() {
     if (!el) return tutorRender();
     const log = document.getElementById("tt-log");
     const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-    el.innerHTML = tutorMd(msgs[i].text);
+    el.innerHTML = tutorRich(msgs[i].text);
     if (stick) log.scrollTop = log.scrollHeight;
   });
 }

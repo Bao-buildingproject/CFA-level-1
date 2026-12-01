@@ -20,6 +20,12 @@ On a phone: take a screenshot with the phone, then Chọn ảnh.
 - The full picture lives **in memory only** for the current visit: a follow-up question still sends it (the newest **3** pictures of the conversation go out with each request); after a reload only the small copy is shown and the tutor is told the old picture is no longer available. The chat log (`cfaStudy_tutorlog_<account>`) keeps just the 320 px copies; if the browser's storage is full, copies of older messages are dropped first so the chat itself is still saved.
 - Nothing is uploaded anywhere except to Google, with the same key, in the same request as the text.
 
+## Formulas
+
+The tutor writes formulas in LaTeX (`\\( … \\)` inline, `\\[ … \\]` on their own line; fractions with `\\frac`, powers `^{…}`, indices `_{…}`) and `js/mathtext.js` draws them with KaTeX (`js/vendor/katex`, loaded when the chat opens): the numerator above the denominator, raised powers, lowered indices, Greek letters, roots and sums. A power typed with a caret in ordinary text — the student's `3^n`, or `(1 + r)^n` in an answer — becomes a raised exponent (not inside code, so a key such as `y^x` stays as written). Prices like $5 and $10 stay text. A formula wider than the chat bubble is shrunk to fit (down to 62 %), and scrolls beyond that with a faded edge. The same drawing is used in the AI Learning Studio and in the explanations on the Practice page.
+
+The tutor is also given the BA II Plus facts (TVM, P/Y, CF/NPV/IRR, DATA/STAT, and the BOND worksheet's SDT, CPN, RDT, RV, ACT/360, 2/Y, YLD, PRI, AI, plus DUR on the Professional model) and told there is no convexity or Macaulay duration key, so it does not invent keys.
+
 ## Speed
 
 What made answers slow or fail: one model only (the newest Flash) with its default "medium" thinking before the first word; when Google answered *503 overloaded*, the fallback was a model of the same family, which was overloaded too; and nothing limited the wait.

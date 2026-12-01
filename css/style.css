@@ -1259,6 +1259,13 @@ body.gated .tutor, body.tutor-off .tutor { display: none !important; }
 @keyframes ttBlink { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
 .tt-note { font-size: 0.74rem; color: var(--text-3); text-align: center; }
 /* waiting: which model is being asked (and when it hands over) */
+/* formulas (mathtext.js + KaTeX): wide ones scroll inside the bubble instead of widening the page */
+.tt-bubble .katex-display, .explain-block .katex-display { margin: 0.55em 0; overflow-x: auto; overflow-y: hidden; padding: 3px 0; }
+.tt-bubble .katex, .explain-block .katex { font-size: 1.07em; }
+.tt-user .tt-bubble .katex { color: inherit; }
+sup.caret-sup { font-size: 0.74em; line-height: 0; vertical-align: super; }
+.katex-display.math-wide { -webkit-mask-image: linear-gradient(to right, #000 86%, transparent); mask-image: linear-gradient(to right, #000 86%, transparent); }
+.math-pending code { white-space: pre-wrap; }
 .tt-status { display: block; margin-top: 2px; font-size: 0.74rem; color: var(--text-3); line-height: 1.4; }
 .tt-status:empty { display: none; }
 /* under an answer: time to the first words and the model that answered */

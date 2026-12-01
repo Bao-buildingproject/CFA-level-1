@@ -237,17 +237,10 @@ async function stShoot() {
 
 // ---------- formulas (KaTeX, loaded with the page) ----------
 function stKatex() {
-  if (window.katex || STU.katexLoading) return;
-  STU.katexLoading = true;
-  const l = document.createElement("link");
-  l.rel = "stylesheet"; l.href = `js/vendor/katex/katex.min.css?v=${STUDIO_KATEX}`;
-  const s = document.createElement("script");
-  s.src = `js/vendor/katex/katex.min.js?v=${STUDIO_KATEX}`;
-  s.onload = () => stRepaintAnswers();
-  s.onerror = () => { STU.katexLoading = false; };
-  document.head.append(l, s);
+  if (typeof MathText === "object") { MathText.load(); return; }
 }
 function stMd(text) {
+  if (typeof MathText === "object") return MathText.md(text, tutorMd);
   const { text: t, math } = SC.splitMath(text);
   return tutorMd(t).replace(SC.MATH_MARK, (_, n) => {
     const m = math[+n];
@@ -670,7 +663,7 @@ function stMsgHtml(role, chat, m, i) {
     return `<div class="tt-msg tt-user">
       ${(m.docs || []).length ? `<div class="tt-ctx-tag">${icon("layers", 12)} ${m.docs.map(esc).join(", ")}</div>` : ""}
       ${pics ? `<div class="tt-imgs">${pics}</div>` : ""}
-      <div class="tt-bubble">${esc(m.text).replace(/\n/g, "<br>")}</div>
+      <div class="tt-bubble">${typeof MathText === "object" ? MathText.plain(m.text, esc) : esc(m.text).replace(/\n/g, "<br>")}</div>
       ${m.data ? `<details class="st-sent"><summary>Dữ liệu đã gửi kèm</summary><pre class="st-pre">${esc(m.data)}</pre></details>` : ""}</div>`;
   }
   const live = STU.busy && i === lastIdx, typing = live && !m.text;
