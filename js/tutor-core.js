@@ -83,6 +83,15 @@
     return g;
   }
 
+  // ---------- pictures ----------
+  // A picture is shrunk before it is sent (a smaller request starts answering sooner): longest side at most `max`.
+  const IMAGE_MAX = 1400, THUMB_MAX = 320, MAX_IMAGES = 4, SENT_IMAGES = 3;
+  function fitSize(w, h, max) {
+    w = Math.max(1, Math.round(w)); h = Math.max(1, Math.round(h));
+    const k = Math.min(1, max / Math.max(w, h));
+    return { w: Math.max(1, Math.round(w * k)), h: Math.max(1, Math.round(h * k)) };
+  }
+
   // ---------- errors ----------
   function classify(e) {
     if (!e) return "other";
@@ -175,5 +184,5 @@
     });
   }
 
-  return { MODES, HOT_MS, COOL_MS, parseModel, chain, thinkingConfig, nextFix, generation, classify, handOver, rest, race };
+  return { MODES, HOT_MS, COOL_MS, parseModel, chain, thinkingConfig, nextFix, generation, fitSize, IMAGE_MAX, THUMB_MAX, MAX_IMAGES, SENT_IMAGES, classify, handOver, rest, race };
 });

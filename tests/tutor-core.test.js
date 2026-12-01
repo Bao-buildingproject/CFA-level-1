@@ -99,6 +99,14 @@ test("generation settings: short and least thinking when fast; Gemini 3 keeps it
   assert.deepEqual(T.generation("gemini-3.8-flash", "fast", "none"), { maxOutputTokens: 2048 });
 });
 
+test("pictures are shrunk to a longest side, never enlarged", () => {
+  assert.deepEqual(T.fitSize(2800, 1400, 1400), { w: 1400, h: 700 });
+  assert.deepEqual(T.fitSize(900, 1800, 1400), { w: 700, h: 1400 });
+  assert.deepEqual(T.fitSize(640, 480, 1400), { w: 640, h: 480 });
+  assert.deepEqual(T.fitSize(5000, 1, 1400), { w: 1400, h: 1 });
+  assert.ok(T.MAX_IMAGES >= T.SENT_IMAGES && T.THUMB_MAX < T.IMAGE_MAX);
+});
+
 test("errors are sorted into what to do next", () => {
   const E = (status, message) => Object.assign(new Error(message || "x"), { status });
   assert.equal(T.classify(E(503, "The model is overloaded.")), "busy");

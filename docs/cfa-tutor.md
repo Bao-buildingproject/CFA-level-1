@@ -2,6 +2,24 @@
 
 The owl button on every page opens a private chatbot on Google Gemini. A Gemini API key from [aistudio.google.com/apikey](https://aistudio.google.com/apikey) is pasted once per browser; every account in that browser can use it, and each account keeps its own chat. The key and the chats are saved only in the browser (`localStorage`); messages go from the browser straight to Google. The key is sent in the `x-goog-api-key` header (newer `AQ.` keys may go as a bearer token), never in a URL. The tutor is off during a timed mock.
 
+## Pictures and screenshots
+
+The picture button next to the input (a paperclip-style button, left of the text box) opens a small menu:
+
+| | |
+|---|---|
+| **Chụp màn hình** | Desktop browsers that can share a screen (Chrome, Edge, Firefox, Safari on a computer). The browser asks what to share (this tab, a window or the screen); the tutor window hides for half a second so the page behind it is what is captured, then the sharing stops at once. Not offered on phones, which cannot do this. |
+| **Chọn ảnh** | The file chooser: pictures from the computer; on a phone the photo library or the camera. Several at a time. |
+| Paste / drop | Ctrl+V with a picture on the clipboard (for example after a system screenshot), or dragging a picture file onto the chat. Pasting plain text is not affected. |
+
+On a phone: take a screenshot with the phone, then Chọn ảnh.
+
+- Up to **4 pictures** per message; a thumbnail strip above the input shows them, each with an × to remove it. A picture alone (no text) is sent with the question *“Giải thích giúp mình nội dung trong ảnh này.”*
+- Each picture is shrunk in the browser to **1,400 px** on its longest side and sent as JPEG (a smaller request starts answering sooner); a 320 px copy is kept to show in the chat.
+- The picture goes to Gemini first in the message, then the question. All models in the chain accept pictures. The system prompt asks the tutor to read the picture carefully, to say what it could not read, and applies the same CFA/finance scope to pictures.
+- The full picture lives **in memory only** for the current visit: a follow-up question still sends it (the newest **3** pictures of the conversation go out with each request); after a reload only the small copy is shown and the tutor is told the old picture is no longer available. The chat log (`cfaStudy_tutorlog_<account>`) keeps just the 320 px copies; if the browser's storage is full, copies of older messages are dropped first so the chat itself is still saved.
+- Nothing is uploaded anywhere except to Google, with the same key, in the same request as the text.
+
 ## Speed
 
 What made answers slow or fail: one model only (the newest Flash) with its default "medium" thinking before the first word; when Google answered *503 overloaded*, the fallback was a model of the same family, which was overloaded too; and nothing limited the wait.
@@ -68,8 +86,10 @@ Chats: `cfaStudy_tutorlog_<account>`, the last 40 messages. A key published with
 
 ## Tests
 
-`node --test tests/tutor-core.test.js` — 19 tests: model names, model order in both modes (one per family, stable before preview, Pro placement, resting models last), thinking and generation settings per model, error kinds, and the race (fast first model, immediate hand-over, backup after the delay, the slow first model kept when it writes first, at most two at a time, all busy, key problem stops at once, cut off, no first word in time, Stop, empty answer).
+`node --test tests/tutor-core.test.js` — 20 tests (including picture sizing): model names, model order in both modes (one per family, stable before preview, Pro placement, resting models last), thinking and generation settings per model, error kinds, and the race (fast first model, immediate hand-over, backup after the delay, the slow first model kept when it writes first, at most two at a time, all busy, key problem stops at once, cut off, no first word in time, Stop, empty answer).
 
 Browser checks (Playwright, desktop 1366 px and phone 390 px, light and dark) against a **simulated** Gemini API — the page's `fetch` is replaced for `generativelanguage.googleapis.com` by a fake that streams real SSE with delays, errors and cancellation; no real key and no request to Google: key setup (wrong key refused, chat models only), streaming with the speed line, the request body for each model family, the key only in the header, 503 hand-over at once (no 3 s wait), the backup asked at 3 s and the slow request cancelled, a slow first model kept, 429 rest, a rejected thinking level retried and remembered, cut off then Thử lại, every model busy (8 requests, error in under 2 s, Thử lại works and starts from the best model), Stop with and without words, history sent, thorough mode, Gemini 2.5 settings, bad key, background list refresh, warm-up, an answer that goes quiet for 30 s, layout, no console errors.
 
 Not measured: the real speed of Google's servers and the free-tier limits of a given key. Those depend on Google; the tutor only makes sure a busy or slow model does not hold the answer up.
+
+Picture checks (same simulated Gemini): menu, choosing a file (shrunk to 1,400 px, 320 px preview), the request body (picture first, then the text, key only in the header), a picture with no text, follow-up questions, at most 3 pictures per request, paste (and plain-text paste left alone), drag and drop, remove, the 4-picture limit, a wrong file and a broken picture, reload, a full browser storage, phone layout (no “Chụp màn hình” option, the paperclip 44 px). The capture itself was tested with a **fake screen-share stream** (the browser's real sharing prompt cannot be answered in the test browser): the frame is taken while the tutor window is hidden, shrunk, the stream is stopped at once, cancelling the prompt does nothing, a failure shows a message. Not tested with a real screen-share prompt or with Gemini itself reading a picture.

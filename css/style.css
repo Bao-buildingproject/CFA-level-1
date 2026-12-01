@@ -1276,6 +1276,31 @@ body.gated .tutor, body.tutor-off .tutor { display: none !important; }
 .tt-row { display: flex; gap: 8px; align-items: flex-end; }
 .tt-row textarea { flex: 1; resize: none; min-height: 44px; max-height: 160px; padding: 11px 12px; line-height: 1.4; font-size: 0.95rem; }
 .tt-send { flex-shrink: 0; width: 46px; height: 44px; padding: 0; justify-content: center; }
+.tt-compose { position: relative; }
+.tt-attach { flex-shrink: 0; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-2); cursor: pointer; transition: border-color 0.15s var(--ease), color 0.15s var(--ease); }
+.tt-attach:hover:not(:disabled) { border-color: var(--brass); color: var(--text); }
+.tt-attach:focus-visible { outline: 2px solid var(--brass); outline-offset: 1px; }
+.tt-attach:disabled { opacity: 0.45; cursor: not-allowed; }
+.tt-attach.has { border-color: var(--brass); color: var(--brass-deep, var(--text)); background: var(--primary-soft); }
+.tt-menu { position: absolute; left: 12px; right: 12px; bottom: calc(100% - 4px); z-index: 3; display: grid; gap: 2px; padding: 6px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-lg, 0 10px 30px rgba(10, 20, 50, 0.18)); }
+.tt-menu[hidden] { display: none; }
+.tt-menu button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.tt-menu button:hover, .tt-menu button:focus-visible { background: var(--primary-soft); outline: none; }
+.tt-menu button span { display: grid; gap: 1px; min-width: 0; }
+.tt-menu strong { font-size: 0.9rem; font-weight: 600; }
+.tt-menu small { color: var(--text-3); font-size: 0.76rem; line-height: 1.35; }
+.tt-menu p { margin: 2px 6px 4px; padding-top: 6px; border-top: 1px solid var(--border); color: var(--text-3); font-size: 0.74rem; line-height: 1.4; }
+.tt-pending { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.tt-pending[hidden] { display: none; }
+.tt-thumb { position: relative; width: 58px; height: 58px; border-radius: 9px; border: 1px solid var(--border-strong); background: var(--bg); }
+.tt-thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; display: block; }
+.tt-thumb-x { position: absolute; top: -8px; right: -8px; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 2px solid var(--surface); border-radius: 50%; background: var(--primary); color: var(--primary-text); cursor: pointer; }
+.tt-thumb-x:hover { background: var(--danger); }
+.tt-imgs { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-bottom: 4px; max-width: 86%; }
+.tt-img { display: block; max-width: 160px; max-height: 120px; object-fit: cover; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--bg); }
+.tt-img-gone { display: inline-flex; align-items: center; justify-content: center; width: 52px; height: 40px; color: var(--text-3); }
+.tutor.drop { outline: 2px dashed var(--brass); outline-offset: -8px; }
+body.tutor-shooting #tutor, body.tutor-shooting #tutor-fab, body.tutor-shooting #tutor-hint, body.tutor-shooting #toast-host { visibility: hidden !important; }
 .tt-hello { margin: auto 0; padding: 8px 4px; text-align: center; }
 .tt-hello-mark { width: 92px; height: 92px; margin: 0 auto 10px; }
 .tt-hello-mark .owl { width: 92px; height: 92px; }

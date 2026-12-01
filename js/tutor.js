@@ -15,7 +15,10 @@ const TUTOR_CFG = () => "cfaStudy_tutor_shared";                  // { key, mode
 const TUTOR_CFG_OLD = id => `cfaStudy_tutor_${id}`;                // before: one key per account
 const TUTOR_LOG = () => `cfaStudy_tutorlog_${PROFILES.active}`;   // [{ role, text, ctx }]
 const TUTOR_MAX_LOG = 40;
-let TUTOR = { open: false, view: "chat", busy: false, abort: null, msgs: null, ctx: null, profile: null, note: "" };
+let TUTOR = { open: false, view: "chat", busy: false, abort: null, msgs: null, ctx: null, profile: null, note: "", pending: [] };
+// Pictures: the shrunk picture itself stays in memory for this visit (TUTOR_IMG); the chat log keeps only a small copy to show.
+const TUTOR_IMG = new Map();      // id → { mime, data (base64) }
+let TUTOR_IMG_N = 0;
 
 function tutorCfg() {
   try {
@@ -44,7 +47,13 @@ function tutorMsgs() {
 function tutorSaveMsgs() {
   const m = tutorMsgs();
   if (m.length > TUTOR_MAX_LOG) m.splice(0, m.length - TUTOR_MAX_LOG);
-  try { localStorage.setItem(TUTOR_LOG(), JSON.stringify(m)); } catch (e) { /* ignore */ }
+  const put = () => localStorage.setItem(TUTOR_LOG(), JSON.stringify(m));
+  try { put(); return; } catch (e) { /* storage is full: drop the small pictures of older messages, then all of them */ }
+  for (const keep of [1, 0]) {
+    let seen = 0;
+    for (let i = m.length - 1; i >= 0; i--) if (m[i].imgs && seen++ >= keep) m[i].imgs.forEach(x => { x.thumb = ""; });
+    try { put(); return; } catch (e) { /* try again with fewer */ }
+  }
 }
 
 // ---------- Gemini API ----------
@@ -128,6 +137,7 @@ function tutorSystem() {
     "- Write formulas in plain text or Unicode (PV = FV / (1 + r)^n, σ², √n). Never use LaTeX or $…$.",
     "- Use short paragraphs, bullet lists and small Markdown tables when useful. Be concise; Level I questions have three choices (A, B, C).",
     "- If asked for practice questions, write original ones in the CFA style with answers and short explanations at the end.",
+    "- The student may attach a screenshot or photo (a question, an exhibit, a table, a calculator display, handwritten notes). Read it carefully and answer about what it shows; if part of it is unclear, say what you could not read instead of guessing. A picture that is not about the CFA or finance falls under the scope rule below.",
     TUTOR_STYLE[tutorMode()],
     ...(tutorCfg().scope === "all" ? [] : [
       "Scope (strict):",
@@ -150,10 +160,18 @@ function tutorContents(mode) {
   let list = out.slice(-TutorCore.MODES[mode || "fast"].historyMessages);
   while (list.length && list[0].role !== "user") list = list.slice(1);
   const clip = (t, n) => (t.length > n ? t.slice(0, n) + " …" : t);
+  // pictures are large: only the newest few go out, and only while they are still in memory
+  let left = TutorCore.SENT_IMAGES;
+  const pics = list.map(() => []);
+  for (let i = list.length - 1; i >= 0; i--) (list[i].imgs || []).forEach(im => {
+    const d = TUTOR_IMG.get(im.id);
+    if (d && left > 0) { left--; pics[i].push({ inlineData: { mimeType: d.mime, data: d.data } }); }
+  });
   return list.map((m, i) => {
     let text = m.role === "user" && m.ctx ? `Here is the question I am asking about:\n${m.ctx.text}\n\n${m.text}` : m.text;
     if (i < list.length - 1) text = clip(text, m.role === "user" ? 2500 : 1500);
-    return { role: m.role === "user" ? "user" : "model", parts: [{ text }] };
+    if (m.imgs && m.imgs.length && !pics[i].length) text += "\n(The student attached a picture here, but it is no longer available.)";
+    return { role: m.role === "user" ? "user" : "model", parts: [...pics[i], { text }] };
   });
 }
 
@@ -234,12 +252,14 @@ async function tutorAttempt(model, contents, mode, signal, onText) {
 
 // ---------- Sending ----------
 async function tutorSend(text, ctx) {
-  const cfg = tutorCfg();
+  const cfg = tutorCfg(), pend = tutorPending();
   text = String(text || "").trim();
-  if (!text || TUTOR.busy) return;
+  if ((!text && !pend.length) || TUTOR.busy) return;
   if (!cfg.key) { TUTOR.view = "setup"; tutorRender(); return; }
-  const msgs = tutorMsgs();
-  msgs.push({ role: "user", text, ctx: ctx || null });
+  if (!text) text = pend.length > 1 ? "Giải thích giúp mình nội dung các ảnh này." : "Giải thích giúp mình nội dung trong ảnh này.";
+  const msgs = tutorMsgs(), m = { role: "user", text, ctx: ctx || null };
+  if (pend.length) { m.imgs = pend.map(x => ({ id: x.id, thumb: x.thumb })); TUTOR.pending = []; }
+  msgs.push(m);
   TUTOR.ctx = null;
   await tutorAnswer();
 }
@@ -385,6 +405,97 @@ function tutorAsk(id) {
       : "Giải thích giúp mình câu này: vì sao đáp án đúng, vì sao các lựa chọn khác sai, và bẫy của câu này.";
     tutorSend(ask, TUTOR.ctx);
   }
+}
+
+// ---------- Pictures: screenshot, file, paste, drop ----------
+const tutorPending = () => TUTOR.pending || (TUTOR.pending = []);
+const tutorCanShoot = () => !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+function tutorDraw(src, w, h, max, q) {
+  const f = TutorCore.fitSize(w, h, max), c = document.createElement("canvas");
+  c.width = f.w; c.height = f.h;
+  const g = c.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, f.w, f.h);          // a transparent picture gets a white background
+  g.drawImage(src, 0, 0, f.w, f.h);
+  return c.toDataURL("image/jpeg", q);
+}
+function tutorAddPicture(src) {
+  if (tutorPending().length >= TutorCore.MAX_IMAGES) { toast(`Mỗi tin nhắn gửi được tối đa ${TutorCore.MAX_IMAGES} ảnh.`, "error"); return false; }
+  const w = src.naturalWidth || src.videoWidth || src.width, h = src.naturalHeight || src.videoHeight || src.height;
+  if (!w || !h) throw new Error("empty picture");
+  const full = tutorDraw(src, w, h, TutorCore.IMAGE_MAX, 0.82), thumb = tutorDraw(src, w, h, TutorCore.THUMB_MAX, 0.6);
+  const id = "i" + Date.now().toString(36) + (++TUTOR_IMG_N);
+  TUTOR_IMG.set(id, { mime: "image/jpeg", data: full.split(",")[1] });
+  tutorPending().push({ id, thumb });
+  tutorPaintPending();
+  return true;
+}
+function tutorLoadImg(file) {
+  return new Promise((res, rej) => {
+    const u = URL.createObjectURL(file), im = new Image();
+    im.onload = () => { URL.revokeObjectURL(u); res(im); };
+    im.onerror = () => { URL.revokeObjectURL(u); rej(new Error("decode")); };
+    im.src = u;
+  });
+}
+async function tutorAddFiles(files) {
+  const list = [...files].filter(f => /^image\//.test(f.type) || /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(f.name || ""));
+  if (!list.length) { toast("Chỉ đính kèm được ảnh (PNG, JPG, WebP…).", "error"); return; }
+  for (const f of list) {
+    try {
+      let src;
+      try { src = await createImageBitmap(f); } catch (e) { src = await tutorLoadImg(f); }
+      const ok = tutorAddPicture(src);
+      if (src.close) src.close();
+      if (!ok) break;
+    } catch (e) { toast("Không đọc được ảnh này. Thử ảnh PNG hoặc JPG.", "error"); }
+  }
+}
+// Capture the screen (or this tab) once: the tutor window hides for a moment so the page behind it is what gets sent
+async function tutorShoot() {
+  if (TUTOR.shooting) return;
+  if (!tutorCanShoot()) { toast("Trình duyệt này không chụp được màn hình. Hãy chụp bằng máy rồi bấm “Chọn ảnh”.", "error"); return; }
+  let stream;
+  try { stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false, preferCurrentTab: true, selfBrowserSurface: "include", surfaceSwitching: "exclude" }); }
+  catch (e) { if (e && e.name !== "NotAllowedError" && e.name !== "AbortError") toast("Không chụp được màn hình.", "error"); return; }
+  TUTOR.shooting = true;
+  try {
+    const v = document.createElement("video");
+    v.muted = true; v.playsInline = true; v.srcObject = stream;
+    await v.play();
+    document.body.classList.add("tutor-shooting");
+    await new Promise(r => setTimeout(r, 500));                // let the tutor window disappear from the picture
+    for (let i = 0; i < 20 && !v.videoWidth; i++) await new Promise(r => setTimeout(r, 50));
+    document.body.classList.remove("tutor-shooting");
+    tutorAddPicture(v);
+  } catch (e) { toast("Không chụp được màn hình.", "error"); }
+  finally {
+    document.body.classList.remove("tutor-shooting");
+    stream.getTracks().forEach(t => t.stop());
+    TUTOR.shooting = false;
+    tutorMenu(false);
+    const ta = document.getElementById("tt-input");
+    if (ta) ta.focus({ preventScroll: true });
+  }
+}
+function tutorPaintPending() {
+  const box = document.getElementById("tt-pending");
+  if (!box) return;
+  const p = tutorPending();
+  box.hidden = !p.length;
+  box.innerHTML = p.map((x, i) => `<span class="tt-thumb"><img src="${x.thumb}" alt="Ảnh ${i + 1}"><button type="button" class="tt-thumb-x" data-tt-unimg="${x.id}" aria-label="Bỏ ảnh ${i + 1}">${icon("x", 12)}</button></span>`).join("");
+  box.querySelectorAll("[data-tt-unimg]").forEach(b => b.onclick = () => {
+    TUTOR_IMG.delete(b.dataset.ttUnimg);
+    TUTOR.pending = tutorPending().filter(x => x.id !== b.dataset.ttUnimg);
+    tutorPaintPending();
+  });
+  const at = document.querySelector('[data-tt="attach"]');
+  if (at) at.classList.toggle("has", p.length > 0);
+}
+function tutorMenu(open) {
+  const m = document.getElementById("tt-menu"), b = document.querySelector('[data-tt="attach"]');
+  if (!m) return;
+  m.hidden = open === undefined ? !m.hidden : !open;
+  if (b) b.setAttribute("aria-expanded", String(!m.hidden));
 }
 
 // ---------- Markdown (safe: everything is escaped first) ----------
@@ -641,7 +752,10 @@ function tutorRoute() {
 
 const tutorSecs = ms => `${(ms / 1000).toFixed(1).replace(".", ",")} s`;
 function tutorMsgHtml(m, i) {
-  if (m.role === "user") return `<div class="tt-msg tt-user">${m.ctx ? `<div class="tt-ctx-tag">${icon("flag", 12)} ${esc(m.ctx.label)}</div>` : ""}<div class="tt-bubble">${esc(m.text).replace(/\n/g, "<br>")}</div></div>`;
+  if (m.role === "user") {
+    const pics = (m.imgs || []).map(x => /^data:image\//.test(x.thumb || "") ? `<img class="tt-img" src="${x.thumb}" alt="Ảnh đính kèm">` : `<span class="tt-img tt-img-gone" title="Ảnh không còn được lưu">${icon("image", 18)}</span>`).join("");
+    return `<div class="tt-msg tt-user">${m.ctx ? `<div class="tt-ctx-tag">${icon("flag", 12)} ${esc(m.ctx.label)}</div>` : ""}${pics ? `<div class="tt-imgs">${pics}</div>` : ""}<div class="tt-bubble">${esc(m.text).replace(/\n/g, "<br>")}</div></div>`;
+  }
   const live = TUTOR.busy && i === tutorMsgs().length - 1, typing = live && !m.text;
   const meta = !live && m.model && m.ms != null && !m.error
     ? `<div class="tt-meta" title="Thời gian tới chữ đầu tiên · model đã trả lời">${m.mode === "deep" ? "🎯" : "⚡"} ${tutorSecs(m.ms)} · ${esc(m.model)}</div>` : "";
@@ -696,20 +810,29 @@ function tutorRender() {
         <div class="tt-hello">
           <div class="tt-hello-mark">${tutorOwlSvg("owl-hello")}</div>
           <h3>Chào ${esc(callName())}, mình là CFA Tutor</h3>
-          <p>Hỏi mình về CFA Level I và tài chính — khái niệm, công thức, cách bấm máy, hay một câu hỏi bạn đang làm.</p>
+          <p>Hỏi mình về CFA Level I và tài chính — khái niệm, công thức, cách bấm máy, hay một câu hỏi bạn đang làm. Bấm nút ảnh bên trái ô nhập để chụp màn hình hoặc gửi ảnh câu hỏi.</p>
           <div class="tt-suggest">${TUTOR_SUGGEST.map(s => `<button class="tt-chip" data-tt-suggest="${esc(s)}">${esc(s)}</button>`).join("")}</div>
         </div>`}
       ${TUTOR.note ? `<p class="tt-note">${esc(TUTOR.note)}</p>` : ""}
     </div>
     <div class="tt-compose">
       ${TUTOR.ctx ? `<div class="tt-ctx">${icon("flag", 14)}<span>Question attached: ${esc(TUTOR.ctx.label)}</span><button class="icon-btn" data-tt="unctx" aria-label="Remove attached question">${icon("x", 14)}</button></div>` : ""}
+      <div class="tt-pending" id="tt-pending" hidden></div>
+      <div class="tt-menu" id="tt-menu" role="menu" hidden>
+        ${tutorCanShoot() ? `<button type="button" role="menuitem" data-tt="shot">${icon("monitor", 18)}<span><strong>Chụp màn hình</strong><small>Chọn tab hoặc cửa sổ; khung chat tạm ẩn khi chụp</small></span></button>` : ""}
+        <button type="button" role="menuitem" data-tt="pick">${icon("image", 18)}<span><strong>Chọn ảnh</strong><small>${tutorCanShoot() ? "Từ máy của bạn" : "Từ thư viện ảnh, hoặc chụp bằng camera"}</small></span></button>
+        <p>${tutorCanShoot() ? "Hoặc dán ảnh (Ctrl+V) / kéo thả ảnh vào khung chat." : "Trên điện thoại: chụp màn hình bằng máy rồi bấm “Chọn ảnh”."}</p>
+      </div>
+      <input type="file" id="tt-file" accept="image/*" multiple hidden>
       <div class="tt-row">
+        <button type="button" class="tt-attach" data-tt="attach" aria-label="Đính kèm ảnh hoặc chụp màn hình" aria-haspopup="menu" aria-expanded="false" title="Chụp màn hình / gửi ảnh" ${TUTOR.busy ? "disabled" : ""}>${icon("image", 20)}</button>
         <textarea id="tt-input" class="input" rows="1" placeholder="Hỏi về CFA… (Enter để gửi)" ${TUTOR.busy ? "disabled" : ""}></textarea>
         ${TUTOR.busy ? `<button class="btn btn-secondary tt-send" data-tt="stop" aria-label="Stop">${icon("stop", 18)}</button>`
           : `<button class="btn btn-primary tt-send" data-tt="send" aria-label="Send">${icon("send", 18)}</button>`}
       </div>
     </div>`;
   tutorBind(p);
+  tutorPaintPending();
   const log = document.getElementById("tt-log");
   if (log) log.scrollTop = log.scrollHeight;
   const ta = document.getElementById("tt-input");
@@ -758,6 +881,9 @@ function tutorBind(p) {
     else if (act === "unctx") { TUTOR.ctx = null; tutorRender(); }
     else if (act === "stop") { if (TUTOR.abort) TUTOR.abort.abort(); }
     else if (act === "retry") tutorRetry();
+    else if (act === "attach") tutorMenu();
+    else if (act === "shot") { tutorMenu(false); tutorShoot(); }
+    else if (act === "pick") { tutorMenu(false); const f = document.getElementById("tt-file"); if (f) f.click(); }
     else if (act === "mode") {
       const c = tutorCfg(); c.mode = tutorMode() === "deep" ? "fast" : "deep"; tutorSaveCfg(c);
       toast(c.mode === "deep" ? "Chế độ Kỹ: giải thích chi tiết hơn, chậm hơn" : "Chế độ Nhanh: trả lời ngắn, bắt đầu ngay");
@@ -771,6 +897,19 @@ function tutorBind(p) {
     }
   });
   p.querySelectorAll("[data-tt-suggest]").forEach(b => b.onclick = () => tutorSend(b.dataset.ttSuggest, TUTOR.ctx));
+  // pictures: file chooser, Ctrl+V anywhere in the window, drag and drop; a click elsewhere closes the menu
+  const fi = document.getElementById("tt-file");
+  if (fi) fi.onchange = () => { const fs = [...fi.files]; fi.value = ""; if (fs.length) tutorAddFiles(fs); };
+  const canAdd = () => !TUTOR.busy && TUTOR.view === "chat" && !!tutorCfg().key;
+  const hasFiles = e => e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files");
+  p.onpaste = e => {
+    const fs = [...((e.clipboardData && e.clipboardData.files) || [])].filter(f => /^image\//.test(f.type));
+    if (fs.length && canAdd()) { e.preventDefault(); tutorAddFiles(fs); }
+  };
+  p.ondragover = e => { if (hasFiles(e) && canAdd()) { e.preventDefault(); p.classList.add("drop"); } };
+  p.ondragleave = e => { if (!p.contains(e.relatedTarget)) p.classList.remove("drop"); };
+  p.ondrop = e => { p.classList.remove("drop"); if (hasFiles(e) && canAdd()) { e.preventDefault(); tutorAddFiles(e.dataTransfer.files); } };
+  p.onclick = e => { if (!e.target.closest("#tt-menu, .tt-attach")) tutorMenu(false); };
   const ta = document.getElementById("tt-input");
   if (ta) {
     const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 160) + "px"; };
