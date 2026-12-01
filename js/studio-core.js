@@ -171,7 +171,10 @@
     o = Object.assign({ k: 6, budget: 7000, k1: 1.2, b: 0.75 }, o || {});
     const q = [...new Set(terms(query))];
     if (!q.length || !chunks || !chunks.length) return [];
-    const docs = chunks.map(c => { const tf = new Map(); const t = c._t || (c._t = terms(c.text)); t.forEach(w => tf.set(w, (tf.get(w) || 0) + 1)); return { tf, len: t.length }; });
+    const docs = chunks.map(c => {
+      if (!c._t) Object.defineProperty(c, "_t", { value: terms(c.text), enumerable: false, configurable: true, writable: true });
+      const tf = new Map(); c._t.forEach(w => tf.set(w, (tf.get(w) || 0) + 1)); return { tf, len: c._t.length };
+    });
     const N = docs.length, avg = docs.reduce((s, d) => s + d.len, 0) / Math.max(1, N);
     const df = new Map(q.map(w => [w, docs.reduce((n, d) => n + (d.tf.has(w) ? 1 : 0), 0)]));
     const scored = docs.map((d, i) => {
@@ -186,13 +189,18 @@
       if (used + len > o.budget && pick.length) continue;
       pick.push(x); used += len;
     }
-    return pick.sort((a, b) => a.i - b.i).map(x => Object.assign({}, chunks[x.i], { score: +x.s.toFixed(3), _t: undefined }));
+    return pick.sort((a, b) => a.i - b.i).map(x => Object.assign({}, chunks[x.i], { score: +x.s.toFixed(3) }));
+  }
+  // a document's passages with its name, made once per document in memory (their words are cached by retrieve)
+  function docPassages(d) {
+    if (!d._passages) Object.defineProperty(d, "_passages", { value: (d.chunks || []).map(c => ({ doc: d.name, page: c.page, text: c.text })), enumerable: false, configurable: true });
+    return d._passages;
   }
   // The passages as text for the model: everything when the documents are short, otherwise the best matches
   function docContext(docs, query, budget) {
     budget = budget || 7000;
     const all = [];
-    (docs || []).forEach(d => (d.chunks || []).forEach(c => all.push({ doc: d.name, page: c.page, text: c.text, _t: c._t })));
+    (docs || []).forEach(d => docPassages(d).forEach(p => all.push(p)));
     if (!all.length) return { text: "", passages: [] };
     const total = all.reduce((s, c) => s + c.text.length, 0);
     const passages = total <= budget ? all : retrieve(all, query, { budget });
@@ -233,6 +241,7 @@
       "- Exam style: a short scenario or a direct question; exactly three options A, B and C; exactly one correct; the wrong options are typical mistakes (wrong formula, sign, convention or concept), plausible and of similar length.",
       "- Accuracy: standard CFA Level I curriculum only; every calculation must be exact; state the assumptions (compounding, day count, timing of cash flows) in the stem.",
       `- Mix concept and calculation questions (at least ${calc} calculation questions when the topic allows).`,
+      "- Formulas in every field: plain text or Unicode (PV = FV / (1 + r)^n, σ², √n), never LaTeX — the questions are also shown on pages that do not draw LaTeX.",
       "- Language: stem and options in English. explanation: in Vietnamese with CFA terms in English, showing the formula and the numbers. whyNot: in Vietnamese, why each wrong option is wrong. trap: the exam trap in one Vietnamese sentence. calc: BA II Plus keystrokes when useful, otherwise an empty string. los: the learning outcome in a few English words.",
       "- Refer to options by their content, never by their letter, everywhere except the field “answer” (the options will be shuffled).",
       "- Do not copy questions from CFA Institute or from prep providers. All different from each other.",
@@ -257,8 +266,25 @@
     if (c >= 0 && d > c) { try { return JSON.parse(t.slice(c, d + 1)); } catch (e) { /* fall through */ } }
     return null;
   }
+  // when the answer was cut off (MAX_TOKENS): the complete question objects of a truncated {"questions":[…
+  function partialQuestions(text) {
+    const t = String(text || ""), start = t.indexOf("[");
+    const out = [];
+    if (start < 0) return out;
+    let depth = 0, inStr = false, escaped = false, from = -1;
+    for (let i = start + 1; i < t.length; i++) {
+      const ch = t[i];
+      if (inStr) { if (escaped) escaped = false; else if (ch === "\\") escaped = true; else if (ch === '"') inStr = false; continue; }
+      if (ch === '"') inStr = true;
+      else if (ch === "{") { if (depth === 0) from = i; depth++; }
+      else if (ch === "}") { depth--; if (depth === 0 && from >= 0) { try { out.push(JSON.parse(t.slice(from, i + 1))); } catch (e) { /* skip */ } from = -1; } }
+      else if (ch === "]" && depth === 0) break;
+    }
+    return out;
+  }
   const squash = s => fold(s).replace(/[^a-z0-9]+/g, " ").trim();
-  const LETTER_REF = /(?:^|[\s(])(option|choice|answer|đáp án|phương án|lựa chọn)\s*\(?[ABC]\)?(?![\p{L}\p{N}])/iu;
+  // any standalone capital A, B or C ("A đúng", "(B) sai", "B và C sai", "option C") counts as naming a letter
+  const LETTER_REF = /(?<![\p{L}\p{N}])[ABC](?![\p{L}\p{N}])/u;
   function validateQuestion(q) {
     const errors = [];
     if (!q || typeof q !== "object") return { ok: false, errors: ["not an object"] };
@@ -374,7 +400,7 @@
     return st;
   }
 
-  return { ROLES, roleById, systemPrompt, FOLLOWUPS, decorateUserText, splitMath, MATH_MARK, fold, terms, stem, chunkPages, retrieve, docContext,
-    LEVELS, examSchema, verifySchema, examPrompt, verifyPrompt, parseJSONLoose, validateQuestion, cleanQuestions, agree, shuffleChoices, minutesFor, score, countStems,
+  return { ROLES, roleById, systemPrompt, FOLLOWUPS, decorateUserText, splitMath, MATH_MARK, fold, terms, stem, chunkPages, retrieve, docPassages, docContext,
+    LEVELS, examSchema, verifySchema, examPrompt, verifyPrompt, parseJSONLoose, partialQuestions, validateQuestion, cleanQuestions, agree, shuffleChoices, minutesFor, score, countStems,
     analystBrief, coachBrief, chatTitle, trimStore };
 });

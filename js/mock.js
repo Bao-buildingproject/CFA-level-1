@@ -34,7 +34,8 @@ const MOCK_SOURCES = [["both", "Both"], ["builtin", "Built-in bank"], ["qbank", 
 function mockSource() { return DATA.settings.mockSource || "both"; }
 function mockPool(source = mockSource()) {
   const qb = typeof qbMockPool === "function" ? qbMockPool() : [];
-  return source === "builtin" ? DATA.questions : source === "qbank" ? qb : DATA.questions.concat(qb);
+  const own = DATA.questions.filter(q => q.source !== "ai");          // AI-generated questions stay in Practice and AI Studio, not in mock exams
+  return source === "builtin" ? own : source === "qbank" ? qb : own.concat(qb);
 }
 
 // ---------- Pick questions, weighted by exam topic weights ----------

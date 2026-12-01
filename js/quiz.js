@@ -165,6 +165,7 @@ function questionMetaHtml(q) {
   if (q.qb) return `<div class="q-meta"><span class="badge">${t ? t.id : q.topic}</span><span class="badge badge-application">Question Bank</span><span class="text-3 small">${q.setN}. ${esc(q.setTitle)} · Q${q.n}</span></div>`;
   return `<div class="q-meta">
     <span class="badge">${t ? t.id : q.topic}</span>${levelBadge(q.level)}
+    ${q.source === "ai" ? `<span class="badge badge-ai" title="Câu hỏi do AI tạo trong AI Learning Studio và đã được một model khác giải lại để kiểm tra; vẫn có thể sai">AI</span>` : ""}
     ${q.los ? `<span class="text-3 small">${esc(q.los)}</span>` : ""}
   </div>`;
 }

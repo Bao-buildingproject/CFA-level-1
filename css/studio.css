@@ -148,6 +148,9 @@ button.st-mode:focus-visible { outline: 2px solid var(--brass); outline-offset: 
 body.studio-mode .tutor-fab, body.studio-mode .tutor-hint { display: none !important; }
 @media (max-width: 767px) { body.studio-mode .calc-fab { display: none !important; } }
 
+/* AI-generated questions on the Practice page */
+.badge-ai { background: var(--brass-soft, var(--primary-soft)); color: var(--brass-ink); border: 1px solid var(--brass); font-weight: 700; letter-spacing: 0.04em; }
+
 /* dashboard card */
 .st-dash { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; margin-top: 22px; border-left: 3px solid var(--brass); }
 .st-dash-text { flex: 1; min-width: 240px; display: grid; gap: 4px; }

@@ -50,15 +50,36 @@ function stNewChat(role) {
   st.chats.unshift(c); st.current[role] = c.id;
   return c;
 }
-// an account is deleted: its conversations, documents and the CFA Tutor chat go too
+// an account is deleted or its data erased: its conversations, documents and CFA Tutor chat go too.
+// Resolves when the documents are gone (callers that reload the page wait for it).
 function studioClearProfile(id) {
   try { localStorage.removeItem(STUDIO_KEY(id)); localStorage.removeItem(`cfaStudy_tutorlog_${id}`); } catch (e) { /* ignore */ }
-  stDb().then(db => {
+  if (STU.profile === id) { STU.store = null; STU.docs = null; STU.pending = []; }
+  return stDb().then(db => new Promise(res => {
     const tx = db.transaction("docs", "readwrite"), req = tx.objectStore("docs").index("profile").openCursor(IDBKeyRange.only(id));
     req.onsuccess = () => { const cur = req.result; if (cur) { cur.delete(); cur.continue(); } };
-  }).catch(() => { /* ignore */ });
-  if (STU.profile === id) { STU.store = null; STU.docs = null; }
+    tx.oncomplete = () => res(); tx.onerror = () => res(); tx.onabort = () => res();
+  })).catch(() => { /* no database */ });
 }
+// "Reset all accounts": every conversation and the whole document database of this browser
+async function studioClearAll() {
+  studioProfileSwitch();
+  try { Object.keys(localStorage).filter(k => k.startsWith("cfaStudy_studio_")).forEach(k => localStorage.removeItem(k)); } catch (e) { /* ignore */ }
+  try { if (STU.db) (await STU.db).close(); } catch (e) { /* not open */ }
+  STU.db = null;
+  await new Promise(res => { try { const r = indexedDB.deleteDatabase(STUDIO_DB); r.onsuccess = r.onerror = r.onblocked = () => res(); } catch (e) { res(); } });
+}
+// another account takes over (switchProfile): stop what this one was doing, forget its state
+function studioProfileSwitch() {
+  if (STU.abort) STU.abort.abort();
+  if (STU.gen && STU.gen.abort) STU.gen.abort.abort();
+  clearInterval(STU.tick);
+  Object.assign(STU, { gen: null, tick: null, store: null, docs: null, docsProfile: null, pending: [], queue: null, docChips: [] });
+}
+// saved data can come from an imported backup: only well-formed ids and numbers reach the page
+const stId = x => (typeof x === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(x) ? x : "");
+const stNum = x => (Number.isFinite(+x) ? +x : 0);
+const stLetter = x => (/^[ABC]$/.test(x) ? x : "?");
 
 // ---------- the student's documents (IndexedDB) ----------
 function stDb() {
@@ -87,7 +108,7 @@ async function stDocsLoad() {
 async function stDocPut(doc) {
   const db = await stDb();
   await new Promise((res, rej) => { const tx = db.transaction("docs", "readwrite"); tx.objectStore("docs").put(doc); tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); });
-  (await stDocsLoad()).set(doc.id, doc);
+  if (doc.profile === PROFILES.active) (await stDocsLoad()).set(doc.id, doc);
 }
 async function stDocDelete(id) {
   const db = await stDb(), docs = await stDocsLoad(), d = docs.get(id);
@@ -132,6 +153,7 @@ async function stPdfText(file, onPage) {
   return pages;
 }
 async function stAddDocFile(file, role) {
+  const profile = PROFILES.active;          // the document belongs to the account that added it, even if the reading takes long
   const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name || "");
   if (file.size > 80 * 1024 * 1024) { toast("Tài liệu lớn hơn 80 MB. Hãy tách nhỏ file.", "error"); return null; }
   const name = String(file.name || (isPdf ? "document.pdf" : "notes.txt")).slice(0, 120);
@@ -152,9 +174,10 @@ async function stAddDocFile(file, role) {
       toast(isPdf ? "PDF này là ảnh quét, không có chữ để tìm. Hãy chụp trang cần hỏi và gửi ảnh." : "File không có nội dung chữ.", "error");
       return null;
     }
-    const doc = { id: "d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), profile: PROFILES.active, name, kind: isPdf ? "pdf" : "text",
+    const doc = { id: "d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), profile, name, kind: isPdf ? "pdf" : "text",
       size: file.size, pages: pages.length, chars, chunks: SC.chunkPages(pages), added: Date.now() };
     await stDocPut(doc);
+    if (PROFILES.active !== profile) return null;
     if (role) {
       const chat = stChat(role) || stNewChat(role);
       if (!chat.docs.includes(doc.id)) chat.docs.push(doc.id);
@@ -355,6 +378,7 @@ async function stSend(role, text, extra) {
   if (extra.data) m.data = extra.data;
   const docs = await stChatDocs(chat);
   if (docs.length) m.docs = docs.map(d => d.name);
+  STU.sentAt = Date.now();
   chat.msgs.push(m);
   if (!chat.title) chat.title = SC.chatTitle(extra.title || text);
   chat.updated = Date.now();
@@ -369,7 +393,7 @@ function stRetry(role) {
   stAnswer(role, chat);
 }
 async function stAnswer(role, chat) {
-  const reply = { role: "model", text: "", model: "", ts: Date.now() };
+  const reply = { role: "model", text: "", model: "", ts: Date.now() }, profile = PROFILES.active;
   chat.msgs.push(reply);
   STU.busy = true; STU.abort = new AbortController(); STU.status = "Đang kết nối Gemini…";
   stRenderPage(role);
@@ -385,7 +409,7 @@ async function stAnswer(role, chat) {
     if (!res.out.text) { reply.error = true; reply.retry = true; reply.text = ["BLOCKED", "SAFETY"].includes(res.out.finish) ? "Google chặn câu trả lời này. Thử hỏi theo cách khác nhé." : "Không nhận được câu trả lời. Bấm Thử lại."; }
     else if (res.out.finish === "MAX_TOKENS") reply.text += "\n\n*(Câu trả lời bị cắt — gõ “tiếp tục” để viết tiếp.)*";
     if (!reply.error && passages.length) reply.src = [...new Map(passages.map(p => [`${p.doc}|${p.page}`, { doc: p.doc, page: p.page }])).values()].slice(0, 8);
-    if (role === "coach" && !reply.error) {
+    if (role === "coach" && !reply.error && PROFILES.active === profile) {
       const plain = reply.text.replace(/\\[\[\]()]/g, "").replace(/[#*_`>|]/g, "").replace(/\n{2,}/g, "\n").trim();
       DATA.aiTip = { date: todayStr(), text: plain.slice(0, 600) };
       saveData();
@@ -396,13 +420,24 @@ async function stAnswer(role, chat) {
     else { reply.error = true; reply.retry = true; reply.text = tutorErrText(err, false, err.tried || 0); }
   }
   STU.busy = false; STU.abort = null; STU.status = "";
+  if (PROFILES.active !== profile) return;                   // the account changed meanwhile: its conversation is not touched
   chat.updated = Date.now();
   stSave();
-  if (currentRoute()[0] === "studio" && STU.role === role) stRenderPage(role);
+  if (currentRoute()[0] === "studio" && ["teach", "solve", "analyst", "coach"].includes(STU.role)) stRenderPage(STU.role);
 }
 
 // ---------- AI question sets ----------
-const stSets = () => (DATA.aiSets = DATA.aiSets || []);
+const stSets = () => (DATA.aiSets = (Array.isArray(DATA.aiSets) ? DATA.aiSets : []).filter(s => s && stId(s.id) && Array.isArray(s.qids))
+  .map(s => (Array.isArray(s.results) ? s : Object.assign(s, { results: [] }))));
+function stRun() {
+  const r = DATA.aiRun;
+  if (!r) return null;
+  const ok = stId(r.set) && ["practice", "test"].includes(r.mode) && r.answers && typeof r.answers === "object" && Array.isArray(r.flags) && Number.isFinite(+r.i);
+  if (!ok) { DATA.aiRun = null; return null; }
+  r.i = Math.floor(+r.i); r.checked = r.checked && typeof r.checked === "object" ? r.checked : {};
+  Object.keys(r.answers).forEach(k => { if (!/^[ABC]$/.test(r.answers[k])) delete r.answers[k]; });
+  return r;
+}
 const stSet = id => stSets().find(s => s.id === id) || null;
 const stSetQuestions = set => (set ? set.qids.map(id => DATA.questions.find(q => q.id === id)).filter(Boolean) : []);
 async function stGenerate(o) {
@@ -410,7 +445,8 @@ async function stGenerate(o) {
   if (!tutorCfg().key) return toast("Cần khóa Gemini trước (cài một lần trong CFA Tutor).", "error");
   const t = topicById(o.topic), m = o.module ? MODULES.find(x => x.id === o.module) : null;
   if (!t) return;
-  const nGen = Math.min(18, o.n + 3), abort = new AbortController();
+  const nGen = Math.min(18, o.n + 3), abort = new AbortController(), profile = PROFILES.active;
+  const still = () => { if (PROFILES.active !== profile) throw Object.assign(new Error("account changed"), { name: "AbortError", byUser: true }); };
   STU.gen = { running: true, step: 1, made: 0, nGen, n: o.n, abort, status: "", error: "" };
   stPaintGen();
   const onStatus = s => { if (STU.gen) { STU.gen.status = s; stPaintGen(); } };
@@ -420,28 +456,39 @@ async function stGenerate(o) {
       const d = (await stDocsLoad()).get(o.doc);
       if (d) { passages = SC.docContext([d], `${t.name} ${m ? m.title : ""}`, 6000).text; docName = d.name; }
     }
+    still();
     const prompt = SC.examPrompt({ n: nGen, topic: t.name, module: m ? `${m.id} ${m.title}` : "", level: o.level, passages });
     const res = await tutorRace([{ role: "user", parts: [{ text: prompt }] }], { mode: "deep", sys: STUDIO_GEN_SYS, signal: abort.signal, firstTokenMs: 120000, hedgeMs: 30000,
       gen: { responseMimeType: "application/json", responseSchema: SC.examSchema(), maxOutputTokens: 16384 },
       onStatus, onText: tx => { if (STU.gen) { STU.gen.made = Math.min(nGen, SC.countStems(tx)); stPaintGen(); } } });
+    still();
     const j = SC.parseJSONLoose(res.out.text);
-    const { questions } = SC.cleanQuestions(j && (Array.isArray(j) ? j : j.questions));
+    let list = j && (Array.isArray(j) ? j : j.questions);
+    if (!Array.isArray(list)) list = SC.partialQuestions(res.out.text);       // cut off (MAX_TOKENS): keep the complete ones
+    const { questions } = SC.cleanQuestions(list);
     if (!questions.length) throw new Error("AI không trả về câu hỏi hợp lệ. Bấm Tạo đề để thử lại.");
     STU.gen.step = 2; STU.gen.status = ""; stPaintGen();
     const ver = await tutorRace([{ role: "user", parts: [{ text: SC.verifyPrompt(questions) }] }], { mode: "deep", sys: STUDIO_CHECK_SYS, signal: abort.signal, avoid: res.model, firstTokenMs: 120000, hedgeMs: 30000,
       gen: { responseMimeType: "application/json", responseSchema: SC.verifySchema(), maxOutputTokens: 8192 }, onStatus });
+    still();
     const vj = SC.parseJSONLoose(ver.out.text);
     const { kept, dropped } = SC.agree(questions, vj && (Array.isArray(vj) ? vj : vj.answers));
     if (!kept.length) throw new Error("Không câu nào qua bước giải lại độc lập. Bấm Tạo đề để thử lại, hoặc đổi độ khó.");
+    still();
     const final = kept.slice(0, o.n).map(q => SC.shuffleChoices(q));
     const set = stSaveSet(final, { ...o, topicName: t.name, moduleTitle: m ? m.title : "", asked: nGen, valid: questions.length, dropped: dropped.length, model: res.model, checker: ver.model, doc: docName });
     STU.gen = null;
     toast(`Đã tạo ${set.n} câu đã kiểm tra${dropped.length ? ` (loại ${dropped.length} câu AI giải lại không khớp)` : ""}.`);
-    if (currentRoute()[0] === "studio" && currentRoute()[1] === "exam") stStartRun(set.id, o.mode);
+    // start it only from the generator page itself, and never over a test in progress
+    if (stOnExamList() && !stRun()) stStartRun(set.id, o.mode);
+    else if (stOnExamList()) stRenderPage("exam");
   } catch (e) {
+    if (PROFILES.active !== profile) return;                 // another account now: nothing of this run is kept or shown
     const stopped = e && (e.byUser || e.name === "AbortError");
-    STU.gen = stopped ? null : { running: false, error: e && e.status != null ? tutorErrText(e, false, e.tried || 0) : (e && e.message) || "Không tạo được đề." };
-    if (currentRoute()[0] === "studio") stRenderPage("exam");
+    const msg = e && e.status != null ? tutorErrText(e, false, e.tried || 0) : (e && e.message) || "Không tạo được đề.";
+    STU.gen = stopped ? null : { running: false, error: msg };
+    if (stOnExamList()) stRenderPage("exam");
+    else if (!stopped) toast(`Tạo đề: ${msg}`, "error");
   }
 }
 function stSaveSet(qs, o) {
@@ -480,9 +527,10 @@ function stStartRun(setId, mode) {
   saveData();
   stGo(`#/studio/exam/run/${setId}`);
 }
-function studioTestRunning() { return !!(DATA && DATA.aiRun && DATA.aiRun.mode === "test" && currentRoute()[0] === "studio" && currentRoute()[2] === "run"); }
+function studioTestRunning() { const r = DATA && stRun(); return !!(r && r.mode === "test" && currentRoute()[0] === "studio" && currentRoute()[2] === "run"); }
+const stOnExamList = () => { const r = currentRoute(); return r[0] === "studio" && r[1] === "exam" && !r[2]; };
 function stFinish(auto) {
-  const run = DATA.aiRun, set = run && stSet(run.set);
+  const run = stRun(), set = run && stSet(run.set);
   clearInterval(STU.tick); STU.tick = null;
   if (!run || !set) { DATA.aiRun = null; saveData(); return; }
   const qs = stSetQuestions(set);
@@ -496,7 +544,7 @@ function stFinish(auto) {
   if (currentRoute()[0] === "studio") stGo(`#/studio/exam/result/${set.id}`);
 }
 function stTick() {
-  const run = DATA.aiRun;
+  const run = stRun();
   if (!run || !run.deadline) { clearInterval(STU.tick); STU.tick = null; return; }
   const left = run.deadline - Date.now(), el = document.getElementById("st-timer");
   if (left <= 0) { stFinish(true); return; }
@@ -513,12 +561,16 @@ function renderStudio(a, b, c) {
   if (st.role !== role) { st.role = role; stSave(); }
   if (role === "exam") {
     if (b === "run" && c) {
-      const run = DATA.aiRun;
+      const run = stRun();
       if (!run || run.set !== c || !stSet(c)) { location.replace("#/studio/exam"); return; }
       if (run.deadline && run.deadline <= Date.now()) return stFinish(true);
       return stRenderPage("exam", { run: c });
     }
-    if (b === "result" && c && stSet(c)) return stRenderPage("exam", { result: c });
+    if (b === "result" && c && stSet(c)) {
+      const run = stRun();
+      if (run && run.set === c && run.mode === "test") { location.replace(`#/studio/exam/run/${c}`); return; }   // no answers during the test
+      return stRenderPage("exam", { result: c });
+    }
     return stRenderPage("exam");
   }
   if (b === "go" && (role === "analyst" || role === "coach")) { STU.queue = { role, auto: true }; try { history.replaceState(null, "", `#/studio/${role}`); } catch (e) { /* ignore */ } }
@@ -547,7 +599,7 @@ function stRenderPage(role, o) {
   stBind(role, o);
   if (role === "docs" && cfg.key) stFillDocs();
   if (["teach", "solve", "analyst", "coach"].includes(role) && cfg.key) stFillDocChips(role);
-  if (o.run) { stTick(); if (DATA.aiRun && DATA.aiRun.deadline && !STU.tick) STU.tick = setInterval(stTick, 1000); }
+  if (o.run) { stTick(); if (stRun() && stRun().deadline && !STU.tick) STU.tick = setInterval(stTick, 1000); }
   const q = STU.queue;
   if (q && q.role === role && cfg.key && !STU.busy) {
     STU.queue = null;
@@ -562,8 +614,8 @@ function stChatListHtml(role) {
     <summary><span>Cuộc trò chuyện (${list.length})</span></summary>
     <button class="btn btn-sm btn-secondary st-newchat" data-st="new">${icon("plus", 14)} Cuộc trò chuyện mới</button>
     ${list.length ? `<ul>${list.map(c => `<li class="${cur && c.id === cur.id ? "on" : ""}">
-      <a href="#/studio/${role}/${c.id}"${cur && c.id === cur.id ? ' aria-current="true"' : ""}><span>${esc(c.title || "Cuộc trò chuyện mới")}</span><small>${stWhen(c.updated)} · ${c.msgs.filter(m => m.role === "user").length} câu hỏi</small></a>
-      <button class="icon-btn" data-st="del" data-v="${c.id}" aria-label="Xóa cuộc trò chuyện ${esc(c.title || "")}" title="Xóa">${icon("x", 14)}</button></li>`).join("")}</ul>` : `<p class="text-3 small">Chưa có cuộc trò chuyện nào.</p>`}
+      <a href="#/studio/${role}/${esc(c.id)}"${cur && c.id === cur.id ? ' aria-current="true"' : ""}><span>${esc(c.title || "Cuộc trò chuyện mới")}</span><small>${stWhen(c.updated)} · ${c.msgs.filter(m => m.role === "user").length} câu hỏi</small></a>
+      <button class="icon-btn" data-st="del" data-v="${esc(c.id)}" aria-label="Xóa cuộc trò chuyện ${esc(c.title || "")}" title="Xóa">${icon("x", 14)}</button></li>`).join("")}</ul>` : `<p class="text-3 small">Chưa có cuộc trò chuyện nào.</p>`}
   </details>`;
 }
 function stNoKeyHtml() {
@@ -660,13 +712,13 @@ async function stFillDocChips(role) {
   STU.docChips = [...on].map(id => docs.get(id)).filter(Boolean);
   stPaintAttached();
   if (menu) menu.innerHTML = docs.size ? `<div class="st-menu-label">Tài liệu của tôi — bấm để dùng trong cuộc trò chuyện này</div>${[...docs.values()].slice(0, 12).map(d => `
-    <button type="button" class="st-doc-toggle${on.has(d.id) ? " on" : ""}" data-st="doc" data-v="${d.id}" aria-pressed="${on.has(d.id)}">${icon(on.has(d.id) ? "check" : "layers", 16)}<span>${esc(d.name)}<small>${d.pages} ${d.kind === "pdf" ? "trang" : "đoạn"}</small></span></button>`).join("")}` : "";
+    <button type="button" class="st-doc-toggle${on.has(d.id) ? " on" : ""}" data-st="doc" data-v="${esc(d.id)}" aria-pressed="${on.has(d.id)}">${icon(on.has(d.id) ? "check" : "layers", 16)}<span>${esc(d.name)}<small>${stNum(d.pages)} ${d.kind === "pdf" ? "trang" : "đoạn"}</small></span></button>`).join("")}` : "";
 }
 function stPaintAttached() {
   const box = document.getElementById("st-attached");
   if (!box) return;
   const docs = STU.docChips || [];
-  box.innerHTML = docs.map(d => `<span class="st-docchip" title="AI tìm đoạn liên quan trong tài liệu này">${icon("layers", 14)}<span>${esc(d.name)}</span><button type="button" data-st="undoc" data-v="${d.id}" aria-label="Bỏ tài liệu ${esc(d.name)}">${icon("x", 12)}</button></span>`).join("")
+  box.innerHTML = docs.map(d => `<span class="st-docchip" title="AI tìm đoạn liên quan trong tài liệu này">${icon("layers", 14)}<span>${esc(d.name)}</span><button type="button" data-st="undoc" data-v="${esc(d.id)}" aria-label="Bỏ tài liệu ${esc(d.name)}">${icon("x", 12)}</button></span>`).join("")
     + STU.pending.map((x, i) => `<span class="tt-thumb"><img src="${x.thumb}" alt="Ảnh ${i + 1}"><button type="button" class="tt-thumb-x" data-st="unimg" data-v="${x.id}" aria-label="Bỏ ảnh ${i + 1}">${icon("x", 12)}</button></span>`).join("");
   box.hidden = !box.innerHTML;
 }
@@ -704,7 +756,7 @@ function stExamHtml(o) {
   const seg = (name, list, cur) => `<div class="segmented" data-seg="${name}">${list.map(([k, v]) => `<button type="button" data-st="seg" data-k="${name}" data-v="${k}" class="${String(cur) === String(k) ? "active" : ""}">${v}</button>`).join("")}</div>`;
   return `
     <header class="st-head"><div><div class="kicker">AI Exam Generator</div><h2>Tạo đề luyện tập</h2><p>${SC.roleById("exam").tagline}</p></div></header>
-    ${DATA.aiRun && stSet(DATA.aiRun.set) ? `<div class="callout warning section">${icon("clock", 18)}<div style="flex:1">Bạn đang làm dở một bài ${DATA.aiRun.mode === "test" ? "kiểm tra" : "luyện tập"} AI.</div><a class="btn btn-primary btn-sm" href="#/studio/exam/run/${DATA.aiRun.set}">Tiếp tục</a></div>` : ""}
+    ${stRun() && stSet(stRun().set) ? `<div class="callout warning section">${icon("clock", 18)}<div style="flex:1">Bạn đang làm dở một bài ${stRun().mode === "test" ? "kiểm tra" : "luyện tập"} AI.</div><a class="btn btn-primary btn-sm" href="#/studio/exam/run/${esc(stRun().set)}">Tiếp tục</a></div>` : ""}
     <section class="card st-gen">
       <div class="form-grid">
         <label class="field"><span class="field-label">Môn</span><select class="select" id="st-topic">${TOPICS.map(t => `<option value="${t.id}" ${t.id === f.topic ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select></label>
@@ -723,16 +775,17 @@ function stExamHtml(o) {
     <section class="st-sets">
       <h3>Bộ đề đã tạo (${sets.length})</h3>
       ${sets.length ? sets.map(s => {
-        const last = s.results[s.results.length - 1];
+        const last = s.results[s.results.length - 1], id = esc(s.id), testing = stRun() && stRun().set === s.id && stRun().mode === "test";
+        const lr = last ? stNum(last.right) : 0, lt = last ? Math.max(1, stNum(last.total)) : 1;
         return `<article class="card st-set">
           <div class="st-set-main"><strong>${esc(s.topicName || s.topic)}${s.moduleTitle ? ` · ${esc(s.moduleTitle)}` : ""}</strong>
-            <span class="text-2 small">${s.n} câu · ${esc((SC.LEVELS[s.level] || {}).vi || s.level)} · ${stWhen(s.created)}${s.doc ? ` · từ ${esc(s.doc)}` : ""} · đã kiểm tra bởi ${esc(s.checker || "AI")}</span>
-            ${last ? `<span class="small">Lần gần nhất: <strong>${last.right}/${last.total}</strong> (${Math.round(last.right / last.total * 100)}%) · ${last.mode === "test" ? "kiểm tra" : "luyện tập"}</span>` : `<span class="text-3 small">Chưa làm</span>`}</div>
+            <span class="text-2 small">${stNum(s.n)} câu · ${esc((SC.LEVELS[s.level] || {}).vi || String(s.level || ""))} · ${stWhen(s.created)}${s.doc ? ` · từ ${esc(s.doc)}` : ""} · đã kiểm tra bởi ${esc(s.checker || "AI")}</span>
+            ${last ? `<span class="small">Lần gần nhất: <strong>${lr}/${lt}</strong> (${Math.round(lr / lt * 100)}%) · ${last.mode === "test" ? "kiểm tra" : "luyện tập"}</span>` : `<span class="text-3 small">Chưa làm</span>`}</div>
           <div class="st-set-act">
-            <button class="btn btn-sm btn-primary" data-st="take" data-v="${s.id}" data-m="practice">Luyện tập</button>
-            <button class="btn btn-sm btn-secondary" data-st="take" data-v="${s.id}" data-m="test">${icon("clock", 14)} Kiểm tra</button>
-            ${last ? `<a class="btn btn-sm btn-ghost" href="#/studio/exam/result/${s.id}">Xem lại</a>` : ""}
-            <button class="icon-btn" data-st="delset" data-v="${s.id}" aria-label="Xóa bộ đề" title="Xóa bộ đề và các câu của nó">${icon("x", 16)}</button>
+            <button class="btn btn-sm btn-primary" data-st="take" data-v="${id}" data-m="practice">Luyện tập</button>
+            <button class="btn btn-sm btn-secondary" data-st="take" data-v="${id}" data-m="test">${icon("clock", 14)} Kiểm tra</button>
+            ${last && !testing ? `<a class="btn btn-sm btn-ghost" href="#/studio/exam/result/${id}">Xem lại</a>` : ""}
+            <button class="icon-btn" data-st="delset" data-v="${id}" aria-label="Xóa bộ đề" title="Xóa bộ đề và các câu của nó">${icon("x", 16)}</button>
           </div></article>`;
       }).join("") : `<p class="text-3 small">Chưa có bộ đề nào. Chọn môn rồi bấm Tạo đề.</p>`}
     </section>`;
@@ -748,7 +801,7 @@ function stGenHtml() {
 function stPaintGen() { const el = document.getElementById("st-progress"); if (el) el.innerHTML = stGenHtml(); const b = document.querySelector('[data-st="gen"]'); if (b) b.disabled = !!(STU.gen && STU.gen.running); }
 function stQText(s) { return esc(s).replace(/\n/g, "<br>"); }
 function stRunHtml() {
-  const run = DATA.aiRun, set = stSet(run.set), qs = stSetQuestions(set);
+  const run = stRun(), set = run && stSet(run.set), qs = stSetQuestions(set);
   if (!qs.length) return `<p>Bộ đề không còn câu hỏi.</p>`;
   run.i = Math.min(Math.max(run.i, 0), qs.length - 1);
   const q = qs[run.i], picked = run.answers[q.id] || null, test = run.mode === "test", checked = !test && run.checked[q.id];
@@ -761,7 +814,7 @@ function stRunHtml() {
   return `
     <header class="st-head st-run-head">
       <div><div class="kicker">${test ? "Kiểm tra" : "Luyện tập"} · AI · ${esc(set.topicName || set.topic)}</div><h2>Câu ${run.i + 1}/${qs.length}</h2></div>
-      <div class="st-tools">${test ? `<span class="st-timer" id="st-timer" role="timer" aria-label="Thời gian còn lại">--:--</span>` : ""}<button class="btn btn-sm btn-ghost" data-st="quit">Tạm dừng</button></div>
+      <div class="st-tools">${test ? `<span class="st-timer" id="st-timer" role="timer" aria-label="Thời gian còn lại">--:--</span><button class="btn btn-sm btn-ghost" data-st="quit" title="Đồng hồ vẫn chạy; hết giờ bài tự nộp">Rời trang (giờ vẫn chạy)</button>` : `<button class="btn btn-sm btn-ghost" data-st="quit">Tạm dừng</button>`}</div>
     </header>
     ${test ? `<nav class="st-grid" aria-label="Danh sách câu">${qs.map((x, i) => `<button class="${i === run.i ? "cur " : ""}${run.answers[x.id] ? "ans " : ""}${run.flags.includes(x.id) ? "flag" : ""}" data-st="jump" data-v="${i}" aria-label="Câu ${i + 1}${run.answers[x.id] ? ", đã trả lời" : ""}${run.flags.includes(x.id) ? ", đã đánh dấu" : ""}">${i + 1}</button>`).join("")}</nav>` : ""}
     <article class="card st-q">
@@ -779,9 +832,9 @@ function stRunHtml() {
     ${test ? `<p class="text-3 small">Đáp án và lời giải chỉ hiện sau khi nộp bài. Hết giờ bài tự nộp. CFA Tutor tạm ẩn trong lúc làm bài.</p><div class="st-actions"><button class="btn btn-secondary" data-st="submit">Nộp bài (${done}/${qs.length} câu đã trả lời)</button></div>` : ""}`;
 }
 function stExplainHtml(q, picked) {
-  const ok = picked === q.answer;
+  const ans = stLetter(q.answer), ok = picked === ans;
   return `<div class="st-explain ${picked ? (ok ? "ok" : "bad") : "skip"}">
-    <strong>${picked ? (ok ? "Đúng" : `Sai — đáp án đúng là ${q.answer}`) : `Chưa trả lời — đáp án đúng là ${q.answer}`}</strong>
+    <strong>${picked ? (ok ? "Đúng" : `Sai — đáp án đúng là ${ans}`) : `Chưa trả lời — đáp án đúng là ${ans}`}</strong>
     <div class="st-md">${stMd(q.explanation)}</div>
     ${q.whyNot ? `<p><strong>Vì sao các lựa chọn khác sai:</strong> ${esc(q.whyNot)}</p>` : ""}
     ${q.trap ? `<p><strong>Bẫy:</strong> ${esc(q.trap)}</p>` : ""}
@@ -792,18 +845,19 @@ function stExplainHtml(q, picked) {
 function stResultHtml(set) {
   const res = set.results[set.results.length - 1], qs = stSetQuestions(set);
   if (!res) return `<p>Chưa có kết quả.</p>`;
-  const answers = res.answers || {};
+  const answers = res.answers && typeof res.answers === "object" ? res.answers : {}, pick = id => (/^[ABC]$/.test(answers[id]) ? answers[id] : null);
+  const right = stNum(res.right), total = Math.max(1, stNum(res.total)), secs = Math.max(0, Math.round(stNum(res.secs))), id = esc(set.id);
   return `
-    <header class="st-head"><div><div class="kicker">Kết quả · ${res.mode === "test" ? "Kiểm tra" : "Luyện tập"} · AI</div><h2>${res.right}/${res.total} câu đúng (${Math.round(res.right / res.total * 100)}%)</h2>
-      <p>${esc(set.topicName || set.topic)}${set.moduleTitle ? ` · ${esc(set.moduleTitle)}` : ""} · ${Math.floor(res.secs / 60)} phút ${res.secs % 60} giây · ${res.answered}/${res.total} câu đã trả lời</p></div>
+    <header class="st-head"><div><div class="kicker">Kết quả · ${res.mode === "test" ? "Kiểm tra" : "Luyện tập"} · AI</div><h2>${right}/${total} câu đúng (${Math.round(right / total * 100)}%)</h2>
+      <p>${esc(set.topicName || set.topic)}${set.moduleTitle ? ` · ${esc(set.moduleTitle)}` : ""} · ${Math.floor(secs / 60)} phút ${secs % 60} giây · ${stNum(res.answered)}/${total} câu đã trả lời</p></div>
       <div class="st-tools"><a class="btn btn-sm btn-secondary" href="#/studio/exam">Danh sách bộ đề</a></div></header>
-    <div class="st-actions"><button class="btn btn-primary" data-st="take" data-v="${set.id}" data-m="practice">Luyện tập lại</button><button class="btn btn-secondary" data-st="take" data-v="${set.id}" data-m="test">${icon("clock", 14)} Kiểm tra lại</button><a class="btn btn-ghost" href="#/practice">Practice → Mistakes</a></div>
+    <div class="st-actions"><button class="btn btn-primary" data-st="take" data-v="${id}" data-m="practice">Luyện tập lại</button><button class="btn btn-secondary" data-st="take" data-v="${id}" data-m="test">${icon("clock", 14)} Kiểm tra lại</button><a class="btn btn-ghost" href="#/practice">Practice → Mistakes</a></div>
     ${qs.map((q, i) => `<article class="card st-q st-review">
       <div class="kicker">Câu ${i + 1}</div>
       <p class="st-stem">${stQText(q.question)}</p>
-      <div class="choices">${["A", "B", "C"].map(L => `<div class="choice${L === q.answer ? " correct" : L === answers[q.id] ? " wrong" : ""}"><span class="letter">${L}</span><span class="choice-text">${stQText(q.choices[L])}</span></div>`).join("")}</div>
-      ${stExplainHtml(q, answers[q.id] || null)}
-      <button class="btn btn-sm btn-secondary" data-st="askq" data-v="${q.id}">${icon("chat", 14)} Hỏi AI về câu này</button>
+      <div class="choices">${["A", "B", "C"].map(L => `<div class="choice${L === q.answer ? " correct" : L === pick(q.id) ? " wrong" : ""}"><span class="letter">${L}</span><span class="choice-text">${stQText(q.choices[L])}</span></div>`).join("")}</div>
+      ${stExplainHtml(q, pick(q.id))}
+      <button class="btn btn-sm btn-secondary" data-st="askq" data-v="${esc(q.id)}">${icon("chat", 14)} Hỏi AI về câu này</button>
     </article>`).join("")}`;
 }
 
@@ -827,8 +881,8 @@ async function stFillDocs() {
   const kb = n => n > 1048576 ? `${(n / 1048576).toFixed(1).replace(".", ",")} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
   box.innerHTML = docs.size ? [...docs.values()].map(d => `<article class="card st-doc">
       <span class="st-doc-ico">${icon("layers", 18)}</span>
-      <div><strong>${esc(d.name)}</strong><span class="text-2 small">${d.kind === "pdf" ? "PDF" : "Văn bản"} · ${d.pages} ${d.kind === "pdf" ? "trang" : "đoạn"} · ${d.chunks.length} đoạn tìm kiếm · ${kb(d.size)} · thêm ${stWhen(d.added)}</span></div>
-      <button class="icon-btn" data-st="docdel" data-v="${d.id}" aria-label="Xóa tài liệu ${esc(d.name)}" title="Xóa">${icon("x", 16)}</button></article>`).join("")
+      <div><strong>${esc(d.name)}</strong><span class="text-2 small">${d.kind === "pdf" ? "PDF" : "Văn bản"} · ${stNum(d.pages)} ${d.kind === "pdf" ? "trang" : "đoạn"} · ${(d.chunks || []).length} đoạn tìm kiếm · ${kb(stNum(d.size))} · thêm ${stWhen(d.added)}</span></div>
+      <button class="icon-btn" data-st="docdel" data-v="${esc(d.id)}" aria-label="Xóa tài liệu ${esc(d.name)}" title="Xóa">${icon("x", 16)}</button></article>`).join("")
     : `<p class="text-3 small">Chưa có tài liệu nào.</p>`;
 }
 
@@ -851,7 +905,7 @@ function stBind(role, o) {
       const st = stStore(); st.chats = st.chats.filter(c => c.id !== v); if (st.current[role] === v) delete st.current[role]; stSave(); stRenderPage(role);
     }
     else if (act === "send") { if (ta) stSend(role, ta.value); }
-    else if (act === "stop") { if (STU.abort) STU.abort.abort(); }
+    else if (act === "stop") { if (STU.abort && Date.now() - (STU.sentAt || 0) > 600) STU.abort.abort(); }   // not the second click of a double click on Send
     else if (act === "retry") stRetry(role);
     else if (act === "ask") stSend(role, v);
     else if (act === "brief") {
@@ -880,7 +934,7 @@ function stBind(role, o) {
     else if (act === "gen") stGenerate({ ...STU.genForm });
     else if (act === "genstop") { if (STU.gen && STU.gen.abort) STU.gen.abort.abort(); }
     else if (act === "take") {
-      if (DATA.aiRun && DATA.aiRun.set !== v && stSet(DATA.aiRun.set) && !await confirmDialog({ title: "Bỏ bài đang làm dở?", message: "Bạn đang làm dở một bộ đề AI khác. Bắt đầu bộ này sẽ bỏ bài đó.", confirmText: "Bắt đầu" })) return;
+      if (stRun() && stRun().set !== v && stSet(stRun().set) && !await confirmDialog({ title: "Bỏ bài đang làm dở?", message: "Bạn đang làm dở một bộ đề AI khác. Bắt đầu bộ này sẽ bỏ bài đó.", confirmText: "Bắt đầu" })) return;
       stStartRun(v, b.dataset.m);
     }
     else if (act === "delset") {
@@ -934,10 +988,10 @@ function stBind(role, o) {
   }).catch(() => { /* no documents */ });
 }
 function stRunAction(act, v) {
-  const run = DATA.aiRun, set = run && stSet(run.set), qs = stSetQuestions(set);
+  const run = stRun(), set = run && stSet(run.set), qs = stSetQuestions(set);
   if (!run || !qs.length) return;
   const q = qs[run.i];
-  if (act === "pick") { if (run.mode === "practice" && run.checked[q.id]) return; run.answers[q.id] = v; }
+  if (act === "pick") { if (!/^[ABC]$/.test(v) || (run.mode === "practice" && run.checked[q.id])) return; run.answers[q.id] = v; }
   else if (act === "check") { if (!run.answers[q.id] || run.checked[q.id]) return; run.checked[q.id] = true; recordAnswer(q, run.answers[q.id]); }
   else if (act === "next") { if (run.i < qs.length - 1) run.i++; else if (run.mode === "practice") return stFinish(false); }
   else if (act === "prev") run.i = Math.max(0, run.i - 1);
@@ -961,7 +1015,7 @@ async function stSearchDocs() {
   let docs;
   try { docs = [...(await stDocsLoad()).values()]; } catch (e) { docs = []; }
   const all = [];
-  docs.forEach(d => d.chunks.forEach(c => all.push({ doc: d.name, page: c.page, text: c.text })));
+  docs.forEach(d => SC.docPassages(d).forEach(p => all.push(p)));
   const hits = SC.retrieve(all, q, { k: 8, budget: 12000 }).sort((a, b) => b.score - a.score);    // best match first
   out.innerHTML = hits.length ? hits.map(h => `<div class="st-hit"><div class="text-3 small">${esc(h.doc)}${h.page ? ` · tr. ${h.page}` : ""}</div><p>${esc(h.text.length > 500 ? h.text.slice(0, 500) + "…" : h.text)}</p></div>`).join("")
     : `<p class="text-3 small">${docs.length ? "Không có đoạn nào khớp." : "Chưa có tài liệu."}</p>`;
@@ -972,8 +1026,8 @@ function studioDashCard() {
   const tip = DATA.aiTip, fresh = tip && tip.date === todayStr();
   return `<section class="card st-dash" aria-label="Gợi ý học tập từ AI">
     <div class="st-dash-text"><div class="kicker">AI Learning Studio</div><h2>Gợi ý học tập từ AI</h2>
-      ${tip ? `<p>${esc(tip.text.length > 260 ? tip.text.slice(0, 258) + "…" : tip.text)}</p><span class="text-3 small">${fresh ? "Hôm nay" : prettyDate(tip.date)} · Huấn luyện viên AI · dựa trên dữ liệu của bạn</span>`
+      ${tip && typeof tip.text === "string" ? `<p>${esc(tip.text.length > 260 ? tip.text.slice(0, 258) + "…" : tip.text)}</p><span class="text-3 small">${fresh ? "Hôm nay" : esc(prettyDate(String(tip.date || "")))} · Huấn luyện viên AI · dựa trên dữ liệu của bạn</span>`
         : `<p class="text-2">Nhận lời khuyên cho hôm nay từ AI, dựa trên lộ trình Hoa Tiêu và kết quả thật của bạn. Hoặc hỏi giảng viên AI, giải bài tập, tạo đề có giấu đáp án.</p>`}</div>
-    <div class="st-dash-act"><a class="btn btn-primary btn-sm" href="#/studio/coach/go">${fresh ? "Hỏi lại" : "Nhận gợi ý hôm nay"}</a><a class="btn btn-secondary btn-sm" href="#/studio">Mở AI Studio</a></div>
+    <div class="st-dash-act"><a class="btn btn-primary btn-sm" href="#/studio/coach/go">${fresh && tip && typeof tip.text === "string" ? "Hỏi lại" : "Nhận gợi ý hôm nay"}</a><a class="btn btn-secondary btn-sm" href="#/studio">Mở AI Studio</a></div>
   </section>`;
 }

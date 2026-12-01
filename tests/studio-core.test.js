@@ -104,6 +104,25 @@ test("AI questions: JSON is read even when wrapped; broken questions and repeats
   assert.equal(S.validateQuestion({ ...good, explanation: "short" }).ok, false);
 });
 
+test("AI questions: the complete questions of an answer that was cut off are kept", () => {
+  const full = JSON.stringify({ questions: [{ stem: "One {curly} \"quoted\" stem", A: "1", B: "2", C: "3", answer: "A" }, { stem: "Two", A: "x", B: "y", C: "z", answer: "C" }] });
+  assert.equal(S.partialQuestions(full).length, 2);
+  const cut = full.slice(0, full.indexOf("Two") + 5);                    // cut inside the second question
+  const got = S.partialQuestions(cut);
+  assert.equal(got.length, 1); assert.equal(got[0].stem, 'One {curly} "quoted" stem');
+  assert.deepEqual(S.partialQuestions("no array here"), []);
+});
+
+test("documents: a document's passages are made once and keep their words between questions", () => {
+  const d = { name: "N.pdf", chunks: S.chunkPages([{ page: 1, text: "Duration and convexity. ".repeat(80) }, { page: 2, text: "LIFO under US GAAP. ".repeat(80) }], 500) };
+  const p1 = S.docPassages(d), p2 = S.docPassages(d);
+  assert.equal(p1, p2);
+  assert.ok(!Object.keys(d).includes("_passages"));            // not saved with the document
+  S.docContext([d], "convexity", 600);
+  assert.ok(p1.every(p => Array.isArray(p._t)) && !Object.keys(p1[0]).includes("_t"));
+  assert.ok(!JSON.stringify(d).includes("_t"));
+});
+
 test("AI questions: only those the independent second solve agrees with are kept", () => {
   const qs = [{ answer: "A" }, { answer: "B" }, { answer: "C" }, { answer: "A" }];
   const r = S.agree(qs, [{ n: 1, answer: "A", confidence: 0.9 }, { n: 2, answer: "C", confidence: 0.8 }, { n: 3, answer: "C", confidence: 0.3 }]);
@@ -119,6 +138,13 @@ test("AI questions: options are shuffled with the answer following them, unless 
   assert.ok(counts.A > 60 && counts.B > 60 && counts.C > 60, JSON.stringify(counts));
   const named = S.shuffleChoices({ ...q, whyNot: "Phương án A sai vì…" }, rnd);
   assert.equal(named.answer, "B"); assert.equal(named.B, "y");
+  // letters without a word before them (found in review): never shuffled
+  ["A đúng vì…", "(B) sai", "B và C sai vì…", "Đáp án: C", "A sai, C sai."].forEach(t => {
+    for (let i = 0; i < 20; i++) { const x = S.shuffleChoices({ ...q, explanation: t }, rnd); assert.equal(x.answer, "B", t); assert.equal(x.B, "y", t); }
+  });
+  // ordinary words that contain A, B or C are not letters
+  const plain = { ...q, explanation: "CAPM và WACC: Beta đo rủi ro hệ thống.", whyNot: "ABS khác CDO." };
+  assert.ok(Array.from({ length: 30 }, () => S.shuffleChoices(plain, rnd).answer).some(a => a !== "B"));
 });
 
 test("AI questions: schema, prompts, timing and score", () => {
@@ -127,7 +153,7 @@ test("AI questions: schema, prompts, timing and score", () => {
   assert.ok(sc.properties.questions.items.required.includes("explanation"));
   const p = S.examPrompt({ n: 10, topic: "Fixed Income", module: "Yield-Based Bond Duration Measures", level: "exam", passages: "Duration is …" });
   assert.match(p, /10 original CFA Level I/); assert.match(p, /exactly three options/); assert.match(p, /at least 4 calculation/);
-  assert.match(p, /never by their letter/); assert.match(p, /student's own study notes/);
+  assert.match(p, /never by their letter/); assert.match(p, /student's own study notes/); assert.match(p, /never LaTeX/);
   const v = S.verifyPrompt([{ stem: "Q?", A: "1", B: "2", C: "3", answer: "B" }]);
   assert.match(v, /Question 1:\nQ\?\nA\. 1\nB\. 2\nC\. 3/); assert.doesNotMatch(v, /answer"?: ?"?B/);
   assert.equal(S.minutesFor(10), 15); assert.equal(S.minutesFor(90), 135);

@@ -263,6 +263,7 @@ async function hashPin(pin) {
 }
 
 function switchProfile(id) {
+  if (typeof studioProfileSwitch === "function") studioProfileSwitch();   // AI Studio work of the old account stops here
   saveData();
   PROFILES.active = id;
   saveProfiles();
