@@ -174,6 +174,26 @@ function qbkTakeLink() {
 }
 qbkTakeLink();
 
+// Owner tool: puts the one-tap link (it contains the key) on the clipboard, to open the Question Bank on another device.
+// The key is never shown on the page, in the console or anywhere else; the link goes only where the owner pastes it.
+async function qbkCopyLink() {
+  const key = qbkGet();
+  if (!key) { toast("No access key on this device", "error"); return false; }
+  const link = location.origin + location.pathname + "#/qbank/key/" + encodeURIComponent(key);
+  let ok = false;
+  try { await navigator.clipboard.writeText(link); ok = true; } catch (e) { /* older browser or blocked: try the old way */ }
+  if (!ok) {
+    const ta = document.createElement("textarea");
+    ta.value = link; ta.setAttribute("readonly", ""); ta.setAttribute("aria-hidden", "true");
+    ta.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0";
+    document.body.appendChild(ta); ta.select();
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    ta.remove();
+  }
+  toast(ok ? "Access link copied. It contains the key: send it only to yourself." : "Could not copy to the clipboard.", ok ? "success" : "error");
+  return ok;
+}
+
 // Called on every page change: checks once per profile and page load
 function qbkAuto() {
   let pend = "";
@@ -244,7 +264,7 @@ function qbkStatusHtml() {
   if (QBS.error === "network") return `<div class="callout warning section">${icon("alert", 18)}<div style="flex:1"><strong>Could not download the question sets.</strong> Check your connection and try again.<div class="qbk-act"><button class="btn btn-secondary btn-sm" data-qbsync>Try again</button></div></div></div>`;
   const n = qbiQuestionCount();
   const current = QBS.manifest && !qbkTodo(QBS.manifest).length;
-  return `<div class="callout success section">${icon("check", 18)}<div><strong>${n.toLocaleString("en-US")} questions on this device${current ? " · up to date" : QBS.running ? " · checking for updates…" : ""}.</strong> Pick a topic below and press <strong>Do it</strong> on a set, or start a mock test. New or corrected sets load by themselves.</div></div>`;
+  return `<div class="callout success section">${icon("check", 18)}<div><strong>${n.toLocaleString("en-US")} questions on this device${current ? " · up to date" : QBS.running ? " · checking for updates…" : ""}.</strong> Pick a topic below and press <strong>Do it</strong> on a set, or start a mock test. New or corrected sets load by themselves.${isOwner() ? `<div class="qbk-act"><button class="btn btn-secondary btn-sm" data-qbcopy title="Puts the one-tap link on the clipboard. It contains the key, so send it only to yourself.">${icon("external", 15)} Copy access link</button><span class="text-3 small" style="align-self:center">for another phone or browser</span></div>` : ""}</div></div>`;
 }
 let qbkPainted = 0;
 function qbkPaint(force, finished) {
@@ -259,5 +279,6 @@ function qbkPaint(force, finished) {
 function qbkBind(root) {
   root.querySelectorAll("[data-qbkey]").forEach(b => b.onclick = () => qbkAsk());
   root.querySelectorAll("[data-qbhelp]").forEach(b => b.onclick = () => { QBS.help = !QBS.help; qbkPaint(true); });
+  root.querySelectorAll("[data-qbcopy]").forEach(b => b.onclick = () => qbkCopyLink());
   root.querySelectorAll("[data-qbsync]").forEach(b => b.onclick = () => { QBS.checked = null; QBS.error = null; qbkSync(); qbkPaint(true); });
 }
